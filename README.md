@@ -28,12 +28,14 @@ Với Apple ID miễn phí, app hết hạn sau **7 ngày** (mở lên sẽ tho�
 
 ## Dùng app
 
-- **Trang chủ:** video mới của các kênh bạn theo dõi.
-- **Tìm kiếm:** gõ từ khoá, hoặc dán link video/kênh YouTube.
-- **Kênh:** danh sách kênh đang theo dõi (vuốt sang trái để bỏ theo dõi).
-- **Thư viện:** Lịch sử (có thanh đã xem tới đâu), Xem sau, và **Cài đặt**.
-- Giữ lâu một video: Xem sau, mở kênh, xem từ đầu.
-- Trang xem: đổi chất lượng, tốc độ 0.5x–2x, theo dõi kênh, video liên quan. Mở lại video sẽ xem tiếp chỗ cũ.
+- **Trang chủ:** chip *Dành cho bạn* (gợi ý từ video đã xem/tìm, trộn với kênh theo dõi), *Mới tải lên* (2 tuần qua), *Kênh theo dõi*, và các mục Âm nhạc, Trò chơi, Tin tức, Công nghệ, Trực tiếp, Podcast.
+- **Shorts:** vuốt dọc, tự lặp, bấm để dừng.
+- **Tìm kiếm:** gợi ý khi gõ, lịch sử tìm kiếm, nút **Lọc** (sắp xếp, ngày đăng, thời lượng, loại, trực tiếp, có phụ đề). Kết quả có cả kênh và playlist. Dán link video/kênh/playlist cũng được.
+- **Trang kênh:** Video, Shorts, Trực tiếp, Playlist. **Playlist:** Phát tất cả, Trộn.
+- **Trang xem:** chất lượng, tốc độ 0.5x–3x, chỉ nghe tiếng, chương, bình luận (Hàng đầu/Mới nhất, có trả lời), bấm mốc thời gian trong mô tả/bình luận để tua, hàng chờ, tự phát tiếp, lặp lại (menu •••), chia sẻ link tại thời điểm đang xem, phụ đề (nút phụ đề của trình phát).
+- **SponsorBlock:** tự bỏ qua / hiện nút / chỉ đánh dấu / tắt cho từng loại đoạn; vạch màu dưới video. **DeArrow** và **Return YouTube Dislike** bật/tắt trong Cài đặt.
+- **Lọc nội dung:** ẩn Shorts, trực tiếp, video đã xem; chặn kênh (giữ lâu video) và từ khoá.
+- **Thư viện:** Lịch sử (thanh đã xem tới đâu), Xem sau, **Cài đặt**: sáng/tối, 8 màu nhấn, nhớ tốc độ theo kênh, tạm dừng lịch sử, nhập/xuất danh sách kênh (NewPipe, FreeTube, OPML, Google Takeout CSV).
 
 ### Khi video không phát
 
@@ -81,4 +83,4 @@ Mỗi lần đẩy lên nhánh `main`, GitHub Actions (máy macOS, Xcode 16) s�
 2. `xcodegen generate` rồi `xcodebuild` (không ký)
 3. Đóng gói `TubeLite.ipa`, đăng vào Releases → `latest`
 
-Chỉ dùng cho cá nhân.
+Chỉ dùng cho cá nhân. Ghi công và giấy phép bên thứ ba: [THIRD_PARTY.md](THIRD_PARTY.md).
