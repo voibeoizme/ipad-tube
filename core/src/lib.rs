@@ -11,6 +11,8 @@ pub mod api;
 pub mod dash;
 pub mod ffi;
 pub mod proxy;
+pub mod services;
+pub mod subs_io;
 
 use anyhow::Result;
 use rustypipe::client::RustyPipe;

@@ -3,17 +3,26 @@ import AVFoundation
 import AVKit
 
 /// Màn hình xem video.
-final class WatchController: UIViewController {
+final class WatchController: UIViewController, UITextViewDelegate {
     private var video: Video
-    private let startAt: Double?
+    private var startAt: Double?
     private var resumeAt: Double = 0
+    /// Hàng chờ (playlist hoặc danh sách đang xem) và vị trí hiện tại trong đó.
+    private var queue: [Video]
+    private var queueIndex = 0
+    var audioOnly = Library.shared.audioOnly
+    private var loop = false
 
     private let playerVC = AVPlayerViewController()
     private let player = AVPlayer()
+    private lazy var loader = StreamLoader(player: player)
+    private let poster = UIImageView()
     private let overlay = UIView()
     private let overlaySpinner = UIActivityIndicatorView(style: .whiteLarge)
     private let overlayLabel = UILabel()
     private let retryButton = UIButton(type: .system)
+    private let skipButton = UIButton(type: .custom)
+    private let segBar = SegmentBar()
 
     private let scroll = UIScrollView()
     private let stack = UIStackView()
@@ -22,32 +31,43 @@ final class WatchController: UIViewController {
     private let channelButton = UIButton(type: .custom)
     private let avatarView = UIImageView()
     private let subButton = UIButton(type: .system)
+    private let actionsScroll = UIScrollView()
+    private let actions = UIStackView()
     private let laterButton = UIButton(type: .system)
     private let qualityButton = UIButton(type: .system)
     private let speedButton = UIButton(type: .system)
-    private let descLabel = UILabel()
+    private let commentsButton = UIButton(type: .system)
+    private let chaptersButton = UIButton(type: .system)
+    private let audioButton = UIButton(type: .system)
+    private let descView = UITextView()
+    private let descBox = UIView()
+    private let queueTitle = UILabel()
+    private let queueStack = UIStackView()
+    private let relatedTitle = UILabel()
     private let relatedStack = UIStackView()
 
     private var details: [String: Any] = [:]
     private var related: [Video] = []
+    private var chapters: [(title: String, t: Double)] = []
     private var qualities: [Int] = []
     private var quality = Library.shared.quality
     private var speed: Float = 1
-    private var sources: [[String: Any]] = []
-    private var sourceIndex = 0
-    private var refreshed = false
-    private var statusObs: NSKeyValueObservation?
+    private var segments: [[String: Any]] = []
+    private var handledSegments = Set<String>()
+    private var askSegment: [String: Any]?
+    private var votes: [String: Any]?
     private var rateObs: NSKeyValueObservation?
     private var timeObs: Any?
-    private var readyTimer: Timer?
+    private var fastObs: Any?
     private var lastSave: Double = 0
-    private var playToken = 0
+    private var descExpanded = false
 
-    init(video: Video, start: Double?) {
+    init(video: Video, start: Double?, queue: [Video] = []) {
         self.video = video
         self.startAt = start
+        self.queue = queue
         super.init(nibName: nil, bundle: nil)
-        hidesBottomBarWhenPushed = false
+        if let i = queue.firstIndex(of: video) { queueIndex = i }
         title = video.title
     }
 
@@ -55,7 +75,8 @@ final class WatchController: UIViewController {
 
     deinit {
         if let t = timeObs { player.removeTimeObserver(t) }
-        readyTimer?.invalidate()
+        if let t = fastObs { player.removeTimeObserver(t) }
+        loader.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -65,12 +86,20 @@ final class WatchController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = Theme.bg
         navigationItem.largeTitleDisplayMode = .never
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "•••", style: .plain, target: self, action: #selector(moreMenu(_:)))
 
         playerVC.player = player
         playerVC.view.backgroundColor = .black
         addChild(playerVC)
         view.addSubview(playerVC.view)
         playerVC.didMove(toParent: self)
+        poster.contentMode = .scaleAspectFit
+        poster.isHidden = true
+        if let ov = playerVC.contentOverlayView {
+            poster.frame = ov.bounds
+            poster.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            ov.addSubview(poster)
+        }
 
         overlay.backgroundColor = UIColor(white: 0, alpha: 0.55)
         overlayLabel.textColor = .white
@@ -83,13 +112,25 @@ final class WatchController: UIViewController {
         [overlaySpinner, overlayLabel, retryButton].forEach { overlay.addSubview($0) }
         view.addSubview(overlay)
 
+        skipButton.backgroundColor = UIColor(white: 0.1, alpha: 0.85)
+        skipButton.setTitleColor(.white, for: .normal)
+        skipButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        skipButton.contentEdgeInsets = UIEdgeInsets(top: 9, left: 14, bottom: 9, right: 14)
+        skipButton.layer.cornerRadius = 8
+        skipButton.layer.borderColor = UIColor(white: 1, alpha: 0.3).cgColor
+        skipButton.layer.borderWidth = 1
+        skipButton.isHidden = true
+        skipButton.addTarget(self, action: #selector(skipTapped), for: .touchUpInside)
+        view.addSubview(skipButton)
+        view.addSubview(segBar)
+
         scroll.alwaysBounceVertical = true
-        scroll.indicatorStyle = .white
+        scroll.indicatorStyle = Theme.dark ? .white : .black
         view.addSubview(scroll)
         stack.axis = .vertical
         stack.spacing = 10
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 14, left: 16, bottom: 30, right: 16)
+        stack.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 30, right: 16)
         scroll.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -125,7 +166,7 @@ final class WatchController: UIViewController {
         channelButton.titleLabel?.numberOfLines = 2
         channelButton.setTitleColor(Theme.text, for: .normal)
         channelButton.addTarget(self, action: #selector(openChannel), for: .touchUpInside)
-        styleChip(subButton)
+        chip(subButton)
         subButton.addTarget(self, action: #selector(toggleSub), for: .touchUpInside)
         chRow.addArrangedSubview(avatarView)
         chRow.addArrangedSubview(channelButton)
@@ -134,77 +175,94 @@ final class WatchController: UIViewController {
         subButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(chRow)
 
-        // Hàng nút
-        let actions = UIStackView()
+        // Hàng nút (cuộn ngang)
         actions.axis = .horizontal
         actions.spacing = 8
-        actions.alignment = .leading
-        [laterButton, qualityButton, speedButton].forEach { b in
-            styleChip(b)
+        actions.alignment = .center
+        for b in [laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
+            chip(b)
             actions.addArrangedSubview(b)
         }
-        actions.addArrangedSubview(UIView())
         laterButton.addTarget(self, action: #selector(toggleLater), for: .touchUpInside)
         qualityButton.addTarget(self, action: #selector(chooseQuality), for: .touchUpInside)
         speedButton.addTarget(self, action: #selector(chooseSpeed), for: .touchUpInside)
-        stack.addArrangedSubview(actions)
+        audioButton.addTarget(self, action: #selector(toggleAudio), for: .touchUpInside)
+        chaptersButton.addTarget(self, action: #selector(showChapters), for: .touchUpInside)
+        commentsButton.addTarget(self, action: #selector(openComments), for: .touchUpInside)
+        actionsScroll.showsHorizontalScrollIndicator = false
+        actionsScroll.addSubview(actions)
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            actions.topAnchor.constraint(equalTo: actionsScroll.topAnchor),
+            actions.bottomAnchor.constraint(equalTo: actionsScroll.bottomAnchor),
+            actions.leadingAnchor.constraint(equalTo: actionsScroll.leadingAnchor),
+            actions.trailingAnchor.constraint(equalTo: actionsScroll.trailingAnchor),
+            actions.heightAnchor.constraint(equalTo: actionsScroll.heightAnchor),
+            actionsScroll.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        stack.addArrangedSubview(actionsScroll)
 
-        descLabel.font = UIFont.systemFont(ofSize: 14)
-        descLabel.textColor = UIColor(white: 0.85, alpha: 1)
-        descLabel.numberOfLines = 4
-        descLabel.isUserInteractionEnabled = true
-        descLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleDesc)))
-        let descBox = UIView()
+        // Mô tả
+        descView.isEditable = false
+        descView.isScrollEnabled = false
+        descView.backgroundColor = .clear
+        descView.textContainerInset = .zero
+        descView.textContainer.lineFragmentPadding = 0
+        descView.textContainer.maximumNumberOfLines = 4
+        descView.textContainer.lineBreakMode = .byTruncatingTail
+        descView.delegate = self
+        descView.linkTextAttributes = [.foregroundColor: Theme.accent]
+        descView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleDesc)))
         descBox.backgroundColor = Theme.card
         descBox.layer.cornerRadius = 10
-        descBox.addSubview(descLabel)
-        descLabel.translatesAutoresizingMaskIntoConstraints = false
+        descBox.addSubview(descView)
+        descView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            descLabel.topAnchor.constraint(equalTo: descBox.topAnchor, constant: 10),
-            descLabel.bottomAnchor.constraint(equalTo: descBox.bottomAnchor, constant: -10),
-            descLabel.leadingAnchor.constraint(equalTo: descBox.leadingAnchor, constant: 12),
-            descLabel.trailingAnchor.constraint(equalTo: descBox.trailingAnchor, constant: -12),
+            descView.topAnchor.constraint(equalTo: descBox.topAnchor, constant: 10),
+            descView.bottomAnchor.constraint(equalTo: descBox.bottomAnchor, constant: -10),
+            descView.leadingAnchor.constraint(equalTo: descBox.leadingAnchor, constant: 12),
+            descView.trailingAnchor.constraint(equalTo: descBox.trailingAnchor, constant: -12),
         ])
         stack.addArrangedSubview(descBox)
 
-        let relTitle = UILabel()
-        relTitle.text = "Video liên quan"
-        relTitle.font = UIFont.systemFont(ofSize: 17, weight: .bold)
-        relTitle.textColor = Theme.text
+        for (l, s) in [(queueTitle, queueStack), (relatedTitle, relatedStack)] {
+            l.font = UIFont.systemFont(ofSize: 17, weight: .bold)
+            l.textColor = Theme.text
+            s.axis = .vertical
+            s.spacing = 10
+            stack.addArrangedSubview(l)
+            stack.addArrangedSubview(s)
+        }
         stack.setCustomSpacing(18, after: descBox)
-        stack.addArrangedSubview(relTitle)
-        relatedStack.axis = .vertical
-        relatedStack.spacing = 10
-        stack.addArrangedSubview(relatedStack)
+        stack.setCustomSpacing(18, after: queueStack)
+        relatedTitle.text = "Video liên quan"
 
-        renderInfo()
-        updateButtons()
-
-        // Theo dõi trình phát
+        // Trình phát
+        loader.onStatus = { [weak self] t in self?.setOverlay(t) }
+        loader.onFail = { [weak self] m in self?.setOverlay("Không phát được: \(m)", busy: false, retry: true) }
+        loader.onInfo = { [weak self] d in self?.gotPlayInfo(d) }
+        loader.onReady = { [weak self] in self?.ready() }
         timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
             self?.saveProgress(force: false)
         }
+        fastObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.4, preferredTimescale: 10), queue: .main) { [weak self] t in
+            self?.tick(t.seconds)
+        }
         rateObs = player.observe(\.rate, options: [.new]) { [weak self] p, _ in
             guard let self = self else { return }
-            // AVPlayerViewController đặt lại tốc độ 1x khi bấm phát: giữ tốc độ đã chọn
+            // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
             if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
         }
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(didEnd), name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        nc.addObserver(self, selector: #selector(didEnd(_:)), name: .AVPlayerItemDidPlayToEndTime, object: nil)
         nc.addObserver(self, selector: #selector(failedMidway(_:)), name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
         nc.addObserver(self, selector: #selector(goBackground), name: .appBackground, object: nil)
         nc.addObserver(self, selector: #selector(goForeground), name: .appForeground, object: nil)
 
-        if let s = startAt {
-            resumeAt = s
-        } else if let h = Library.shared.position(of: video.id), h.duration <= 0 || h.position < h.duration - 15 {
-            resumeAt = h.position
-        }
-        loadDetails()
-        startPlayback()
+        load(video, start: startAt)
     }
 
-    private func styleChip(_ b: UIButton) {
+    private func chip(_ b: UIButton) {
         b.backgroundColor = Theme.card
         b.layer.cornerRadius = 16
         b.contentEdgeInsets = UIEdgeInsets(top: 7, left: 14, bottom: 7, right: 14)
@@ -217,7 +275,6 @@ final class WatchController: UIViewController {
         let b = view.bounds
         let top = view.safeAreaInsets.top
         let bottom = view.safeAreaInsets.bottom
-        // Màn ngang rộng: video chiếm gần hết chiều cao; màn dọc: 16:9 theo chiều ngang.
         var ph = round(b.width * 9 / 16)
         if b.width > b.height { ph = min(ph, (b.height - top - bottom) * 0.72) }
         let pf = CGRect(x: 0, y: top, width: b.width, height: ph)
@@ -229,7 +286,11 @@ final class WatchController: UIViewController {
         overlayLabel.frame = CGRect(x: (pf.width - lw) / 2, y: pf.height / 2 + 4, width: lw, height: ls.height)
         retryButton.sizeToFit()
         retryButton.center = CGPoint(x: pf.width / 2, y: overlayLabel.frame.maxY + 22)
-        scroll.frame = CGRect(x: 0, y: pf.maxY, width: b.width, height: b.height - pf.maxY)
+        skipButton.sizeToFit()
+        skipButton.frame.origin = CGPoint(x: pf.maxX - skipButton.bounds.width - 14, y: pf.maxY - skipButton.bounds.height - 60)
+        let barH: CGFloat = segBar.isHidden ? 0 : 4
+        segBar.frame = CGRect(x: 0, y: pf.maxY, width: b.width, height: barH)
+        scroll.frame = CGRect(x: 0, y: pf.maxY + barH, width: b.width, height: b.height - pf.maxY - barH)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -237,47 +298,133 @@ final class WatchController: UIViewController {
         if isMovingFromParent {
             saveProgress(force: true)
             player.pause()
-            readyTimer?.invalidate()
-            playToken += 1
+            loader.cancel()
             player.replaceCurrentItem(with: nil)
         }
     }
 
-    // MARK: Thông tin video
+    // MARK: Nạp video (lần đầu, hoặc khi tự phát video tiếp theo)
+
+    private func load(_ v: Video, start: Double?) {
+        saveProgress(force: true)
+        video = v
+        title = v.title
+        details = [:]
+        related = []
+        chapters = []
+        segments = []
+        handledSegments = []
+        askSegment = nil
+        votes = nil
+        player.isMuted = false
+        skipButton.isHidden = true
+        segBar.segments = []
+        segBar.chapters = []
+        segBar.duration = v.duration ?? 0
+        if let s = start {
+            resumeAt = s
+        } else if let h = Library.shared.position(of: v.id), h.duration <= 0 || h.position < h.duration - 15 {
+            resumeAt = h.position
+        } else {
+            resumeAt = 0
+        }
+        speed = Library.shared.speed(forChannel: v.channelId) ?? speed
+        poster.setRemote(Core.shared.thumbURL(v.id, hq: true))
+        renderInfo()
+        updateButtons()
+        scroll.setContentOffset(.zero, animated: false)
+        loadDetails()
+        loadSponsor()
+        loadVotes()
+        startPlayback()
+    }
 
     private func loadDetails() {
-        Core.shared.call("video", ["id": video.id]) { [weak self] r in
-            guard let self = self else { return }
+        let id = video.id
+        Core.shared.call("video", ["id": id]) { [weak self] r in
+            guard let self = self, self.video.id == id else { return }
             guard case .success(let v) = r, let d = v as? [String: Any] else { return }
             self.details = d
             if let t = d["title"] as? String, !t.isEmpty { self.video.title = t; self.title = t }
             if let c = d["channel"] as? String { self.video.channel = c }
-            if let c = d["channelId"] as? String { self.video.channelId = c }
+            if let c = d["channelId"] as? String {
+                self.video.channelId = c
+                if let s = Library.shared.speed(forChannel: c) { self.setSpeed(s, remember: false) }
+            }
             if let a = d["avatar"] as? String { self.video.avatar = a }
             if let n = d["views"] as? NSNumber { self.video.views = n.doubleValue }
             if let n = d["date"] as? NSNumber { self.video.date = n.doubleValue }
             if let t = d["dateText"] as? String { self.video.dateText = t }
             if let l = d["live"] as? Bool { self.video.live = l }
-            self.related = Video.list(d["related"])
+            self.related = Branding.shared.apply(Library.shared.filter(Video.list(d["related"])))
+            self.chapters = (d["chapters"] as? [[String: Any]] ?? []).compactMap { c in
+                guard let t = (c["t"] as? NSNumber)?.doubleValue else { return nil }
+                return (c["title"] as? String ?? "", t)
+            }
+            self.segBar.chapters = self.chapters.map { $0.t }
             self.renderInfo()
             self.updateButtons()
         }
     }
 
+    private func loadSponsor() {
+        guard Library.shared.sbEnabled else { segBar.isHidden = true; return }
+        let id = video.id
+        let cats = Library.sbDefaults.keys.filter { Library.shared.sbMode($0) != "off" }
+        Core.shared.call("sponsor", ["id": id, "categories": Array(cats)]) { [weak self] r in
+            guard let self = self, self.video.id == id, case .success(let v) = r else { return }
+            self.segments = v as? [[String: Any]] ?? []
+            self.segBar.segments = self.segments.filter { ($0["action"] as? String) != "full" }
+            self.renderInfo()
+        }
+    }
+
+    private func loadVotes() {
+        guard Library.shared.ryd else { return }
+        let id = video.id
+        Core.shared.call("votes", ["id": id]) { [weak self] r in
+            guard let self = self, self.video.id == id, case .success(let v) = r else { return }
+            self.votes = v as? [String: Any]
+            self.renderInfo()
+        }
+    }
+
+    // MARK: Hiển thị
+
     private func renderInfo() {
         titleLabel.text = video.title.isEmpty ? "Đang tải…" : video.title
-        var meta = video.meta
-        if let likes = (details["likes"] as? NSNumber)?.intValue, likes > 0 {
-            meta += (meta.isEmpty ? "" : " · ") + "\(likes) thích"
+        var parts: [String] = []
+        if !video.meta.isEmpty { parts.append(video.meta) }
+        if let v = votes, let likes = (v["likes"] as? NSNumber)?.doubleValue, let dis = (v["dislikes"] as? NSNumber)?.doubleValue {
+            parts.append("👍 \(Fmt.count(likes))  👎 \(Fmt.count(dis))")
+        } else if let likes = (details["likes"] as? NSNumber)?.doubleValue, likes > 0 {
+            parts.append("👍 \(Fmt.count(likes))")
         }
-        metaLabel.text = meta
+        if let full = segments.first(where: { ($0["action"] as? String) == "full" }) {
+            parts.append("⚠︎ Toàn bộ video: \(full["name"] as? String ?? "")")
+        }
+        metaLabel.text = parts.joined(separator: " · ")
         var ch = video.channel ?? ""
         if let s = (details["subscribers"] as? NSNumber)?.doubleValue { ch += "\n" + Fmt.subscribers(s) }
         channelButton.setTitle(ch, for: .normal)
         avatarView.setRemote(Core.shared.imageURL(video.avatar))
         let desc = (details["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        descLabel.text = desc.isEmpty ? "Không có mô tả." : desc
-        descLabel.superview?.isHidden = details.isEmpty
+        descView.attributedText = linkify(desc.isEmpty ? "Không có mô tả." : desc, font: UIFont.systemFont(ofSize: 14),
+                                          color: Theme.text, link: Theme.accent)
+        descBox.isHidden = details.isEmpty
+
+        queueStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if queue.count > 1 {
+            queueTitle.text = "Hàng chờ · \(queueIndex + 1)/\(queue.count)" + (loop ? " · 🔁" : "")
+            for (i, v) in queue.enumerated().dropFirst(queueIndex + 1).prefix(10) {
+                let row = RelatedRow(video: v)
+                row.tag = i
+                row.addTarget(self, action: #selector(openQueued(_:)), for: .touchUpInside)
+                queueStack.addArrangedSubview(row)
+            }
+        }
+        queueTitle.isHidden = queue.count <= 1
+        queueStack.isHidden = queue.count <= 1
 
         relatedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for v in related.prefix(30) {
@@ -285,22 +432,49 @@ final class WatchController: UIViewController {
             row.addTarget(self, action: #selector(openRelated(_:)), for: .touchUpInside)
             relatedStack.addArrangedSubview(row)
         }
-        relatedStack.superview?.isHidden = false
+        relatedTitle.isHidden = related.isEmpty
     }
 
     private func updateButtons() {
         let subbed = Library.shared.isSubscribed(video.channelId)
         subButton.setTitle(subbed ? "Đã theo dõi" : "Theo dõi", for: .normal)
         subButton.backgroundColor = subbed ? Theme.card : Theme.accent
+        subButton.setTitleColor(subbed ? Theme.text : .white, for: .normal)
         subButton.isHidden = (video.channelId ?? "").count != 24
         laterButton.setTitle(Library.shared.isLater(video.id) ? "✓ Xem sau" : "+ Xem sau", for: .normal)
         qualityButton.setTitle("Chất lượng: \(quality)p", for: .normal)
-        speedButton.setTitle("Tốc độ: \(speed == 1 ? "1" : String(format: "%g", speed))x", for: .normal)
+        qualityButton.isHidden = audioOnly
+        speedButton.setTitle("Tốc độ: \(String(format: "%g", speed))x", for: .normal)
+        audioButton.setTitle(audioOnly ? "🎧 Đang chỉ nghe" : "🎧 Chỉ nghe", for: .normal)
+        chaptersButton.setTitle("Chương (\(chapters.count))", for: .normal)
+        chaptersButton.isHidden = chapters.isEmpty
+        let n = (details["commentCount"] as? NSNumber)?.doubleValue
+        commentsButton.setTitle("Bình luận" + (n.map { " (\(Fmt.count($0)))" } ?? ""), for: .normal)
+        commentsButton.isHidden = details["topComments"] == nil || details["topComments"] is NSNull
+        poster.isHidden = !audioOnly
     }
 
     @objc private func toggleDesc() {
-        descLabel.numberOfLines = descLabel.numberOfLines == 0 ? 4 : 0
+        descExpanded.toggle()
+        descView.textContainer.maximumNumberOfLines = descExpanded ? 0 : 4
+        descView.invalidateIntrinsicContentSize()
+        descView.setNeedsLayout()
+        stack.setNeedsLayout()
     }
+
+    func textView(_ textView: UITextView, shouldInteractWith url: URL, in range: NSRange, interaction: UITextItemInteraction) -> Bool {
+        if url.scheme == "tube-seek", let t = Double(url.host ?? "") {
+            seek(to: t)
+            return false
+        }
+        if let id = youtubeID(from: url.absoluteString) {
+            navigationController?.pushViewController(WatchController(video: Video(id: id, title: ""), start: nil), animated: true)
+            return false
+        }
+        return true
+    }
+
+    // MARK: Thao tác
 
     @objc private func openChannel() {
         guard let id = video.channelId, !id.isEmpty else { return }
@@ -322,6 +496,75 @@ final class WatchController: UIViewController {
         navigationController?.pushViewController(WatchController(video: row.video, start: nil), animated: true)
     }
 
+    @objc private func openQueued(_ row: RelatedRow) {
+        queueIndex = row.tag
+        load(queue[queueIndex], start: nil)
+    }
+
+    @objc private func openComments() {
+        guard let top = details["topComments"] as? Int else { return }
+        let c = CommentsController(top: top, latest: details["latestComments"] as? Int)
+        c.onSeek = { [weak self] t in self?.seek(to: t) }
+        navigationController?.pushViewController(c, animated: true)
+    }
+
+    @objc private func showChapters() {
+        let a = UIAlertController(title: "Chương", message: nil, preferredStyle: .actionSheet)
+        let now = player.currentTime().seconds
+        for (i, c) in chapters.enumerated() {
+            let next = i + 1 < chapters.count ? chapters[i + 1].t : .infinity
+            let mark = (now >= c.t && now < next) ? "▶︎ " : ""
+            a.addAction(UIAlertAction(title: "\(mark)\(Fmt.duration(max(c.t, 0.5)))  \(c.title)", style: .default) { [weak self] _ in
+                self?.seek(to: c.t)
+            })
+        }
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
+        present(sheet: a, from: chaptersButton)
+    }
+
+    @objc private func moreMenu(_ sender: UIBarButtonItem) {
+        let a = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        a.addAction(UIAlertAction(title: loop ? "Tắt lặp lại" : "Lặp lại video", style: .default) { [weak self] _ in
+            self?.loop.toggle()
+            self?.renderInfo()
+        })
+        a.addAction(UIAlertAction(title: audioOnly ? "Xem cả hình" : "Chỉ nghe tiếng", style: .default) { [weak self] _ in
+            self?.toggleAudio()
+        })
+        a.addAction(UIAlertAction(title: "Chia sẻ link (tại thời điểm này)", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let t = Int(self.player.currentTime().seconds.isFinite ? self.player.currentTime().seconds : 0)
+            guard let url = URL(string: "https://youtu.be/\(self.video.id)" + (t > 5 ? "?t=\(t)" : "")) else { return }
+            let s = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            s.popoverPresentationController?.barButtonItem = sender
+            self.present(s, animated: true, completion: nil)
+        })
+        if let cid = video.channelId, !cid.isEmpty {
+            a.addAction(UIAlertAction(title: "Chặn kênh \(video.channel ?? "")", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                Library.shared.block(Channel(id: cid, name: self.video.channel ?? "Kênh", avatar: self.video.avatar))
+                toast(self, "Đã chặn kênh. Video của kênh sẽ không hiện trong danh sách nữa.")
+            })
+        }
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
+        a.popoverPresentationController?.barButtonItem = sender
+        present(a, animated: true, completion: nil)
+    }
+
+    @objc private func toggleAudio() {
+        audioOnly.toggle()
+        let t = player.currentTime().seconds
+        if t.isFinite && t > 1 { resumeAt = t }
+        updateButtons()
+        startPlayback()
+    }
+
+    private func seek(to t: Double) {
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
+        if player.rate == 0 { player.playImmediately(atRate: speed) }
+        scroll.setContentOffset(.zero, animated: true)
+    }
+
     // MARK: Phát
 
     private func setOverlay(_ text: String?, busy: Bool = true, retry: Bool = false) {
@@ -332,94 +575,119 @@ final class WatchController: UIViewController {
         view.setNeedsLayout()
     }
 
-    @objc private func retry() {
-        refreshed = false
-        startPlayback(refresh: true)
+    @objc private func retry() { startPlayback() }
+
+    private func startPlayback() {
+        loader.load(id: video.id, quality: quality, audio: audioOnly)
     }
 
-    private func startPlayback(refresh: Bool = false) {
-        playToken += 1
-        let token = playToken
-        setOverlay("Đang lấy luồng video…")
-        Core.shared.call("play", ["id": video.id, "q": quality, "mode": Library.shared.mode, "refresh": refresh]) { [weak self] r in
-            guard let self = self, token == self.playToken else { return }
-            switch r {
-            case .success(let v):
-                let d = v as? [String: Any] ?? [:]
-                self.sources = d["sources"] as? [[String: Any]] ?? []
-                self.qualities = (d["qualities"] as? [NSNumber] ?? []).map { $0.intValue }
-                if self.video.duration == nil, let dur = (d["duration"] as? NSNumber)?.doubleValue, dur > 0 {
-                    self.video.duration = dur
-                }
-                self.sourceIndex = 0
-                self.tryCurrentSource()
-            case .failure(let e):
-                self.setOverlay("Không phát được: \(e.message)", busy: false, retry: true)
+    private func gotPlayInfo(_ d: [String: Any]) {
+        qualities = (d["qualities"] as? [NSNumber] ?? []).map { $0.intValue }
+        if let dur = (d["duration"] as? NSNumber)?.doubleValue, dur > 0 {
+            if video.duration == nil { video.duration = dur }
+            segBar.duration = dur
+        }
+        updateButtons()
+    }
+
+    private func ready() {
+        if resumeAt > 3 {
+            player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
+            resumeAt = 0
+        }
+        player.playImmediately(atRate: speed)
+        if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { segBar.duration = d }
+        updateButtons()
+    }
+
+    /// Chạy mỗi 0,4 giây: SponsorBlock và thanh vị trí.
+    private func tick(_ t: Double) {
+        guard t.isFinite else { return }
+        segBar.position = t
+        var mute = false
+        var ask: [String: Any]?
+        for s in segments {
+            guard let a = (s["start"] as? NSNumber)?.doubleValue, let b = (s["end"] as? NSNumber)?.doubleValue,
+                  let cat = s["category"] as? String else { continue }
+            let action = s["action"] as? String ?? "skip"
+            let mode = Library.shared.sbMode(cat)
+            let uuid = s["uuid"] as? String ?? "\(cat)\(a)"
+            if action == "poi" {
+                // Nút "Tới đoạn nổi bật" hiện trong 15 giây đầu
+                if mode != "off" && mode != "mark" && t < min(15, a) { ask = s }
+                continue
             }
+            guard t >= a && t < b - 0.3 else { continue }
+            if action == "mute" {
+                if mode != "off" && mode != "mark" { mute = true }
+                continue
+            }
+            if action != "skip" { continue }
+            if mode == "skip" && !handledSegments.contains(uuid) {
+                handledSegments.insert(uuid)
+                player.seek(to: CMTime(seconds: b, preferredTimescale: 600))
+                toast(self, "Đã bỏ qua: \(s["name"] as? String ?? "")")
+                Core.shared.call("sponsor_viewed", ["uuid": uuid]) { _ in }
+                return
+            } else if mode == "ask" {
+                ask = s
+            }
+        }
+        if player.isMuted != mute { player.isMuted = mute }
+        if let s = ask {
+            let poi = (s["action"] as? String) == "poi"
+            let title = poi ? "Tới đoạn nổi bật ›" : "Bỏ qua: \(s["name"] as? String ?? "") ›"
+            if askSegment?["uuid"] as? String != s["uuid"] as? String || skipButton.isHidden {
+                askSegment = s
+                skipButton.setTitle(title, for: .normal)
+                skipButton.isHidden = false
+                view.setNeedsLayout()
+            }
+        } else if !skipButton.isHidden {
+            skipButton.isHidden = true
+            askSegment = nil
         }
     }
 
-    private func tryCurrentSource() {
-        readyTimer?.invalidate()
-        guard sourceIndex < sources.count else {
-            if !refreshed {
-                // Có thể link đã hết hạn: lấy lại thông tin luồng một lần.
-                refreshed = true
-                startPlayback(refresh: true)
-            } else {
-                setOverlay("Không phát được video này trên iPad.\nThử đổi “Cách phát” trong Thư viện › Cài đặt.", busy: false, retry: true)
-            }
-            return
+    @objc private func skipTapped() {
+        guard let s = askSegment else { return }
+        let poi = (s["action"] as? String) == "poi"
+        let target = poi ? (s["start"] as? NSNumber)?.doubleValue : (s["end"] as? NSNumber)?.doubleValue
+        if let t = target { player.seek(to: CMTime(seconds: t, preferredTimescale: 600)) }
+        if let u = s["uuid"] as? String {
+            handledSegments.insert(u)
+            if !poi { Core.shared.call("sponsor_viewed", ["uuid": u]) { _ in } }
         }
-        let src = sources[sourceIndex]
-        guard let s = src["url"] as? String, let url = URL(string: s) else { sourceIndex += 1; tryCurrentSource(); return }
-        NSLog("tube: thử nguồn %@ %@", (src["kind"] as? String) ?? "?", s)
-        setOverlay("Đang mở video…")
-        let token = playToken
-        let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 20
-        statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
-            DispatchQueue.main.async {
-                guard let self = self, token == self.playToken, it === self.player.currentItem else { return }
-                switch it.status {
-                case .readyToPlay:
-                    self.readyTimer?.invalidate()
-                    self.setOverlay(nil)
-                    if self.resumeAt > 3 {
-                        self.player.seek(to: CMTime(seconds: self.resumeAt, preferredTimescale: 600))
-                        self.resumeAt = 0
-                    }
-                    self.player.playImmediately(atRate: self.speed)
-                case .failed:
-                    NSLog("tube: nguồn lỗi %@", it.error?.localizedDescription ?? "")
-                    self.sourceIndex += 1
-                    self.tryCurrentSource()
-                default:
-                    break
-                }
-            }
-        }
-        player.replaceCurrentItem(with: item)
-        readyTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
-            guard let self = self, token == self.playToken, self.player.currentItem?.status != .readyToPlay else { return }
-            NSLog("tube: nguồn quá lâu, thử nguồn khác")
-            self.sourceIndex += 1
-            self.tryCurrentSource()
-        }
+        skipButton.isHidden = true
+        askSegment = nil
     }
 
     @objc private func failedMidway(_ n: Notification) {
         guard let item = n.object as? AVPlayerItem, item === player.currentItem else { return }
-        // Đang xem thì lỗi: thử lại từ vị trí hiện tại bằng nguồn kế tiếp.
-        resumeAt = player.currentTime().seconds
-        sourceIndex += 1
-        tryCurrentSource()
+        let t = player.currentTime().seconds
+        if t.isFinite { resumeAt = t }
+        loader.next()
     }
 
     @objc private func didEnd(_ n: Notification) {
         guard let item = n.object as? AVPlayerItem, item === player.currentItem else { return }
         let d = item.duration.seconds
         if d.isFinite { Library.shared.record(video, position: d, duration: d) }
+        if loop {
+            player.seek(to: .zero)
+            player.playImmediately(atRate: speed)
+            return
+        }
+        var next: Video?
+        if queueIndex + 1 < queue.count {
+            queueIndex += 1
+            next = queue[queueIndex]
+        } else if Library.shared.autoplay, let r = related.first(where: { Library.shared.position(of: $0.id) == nil }) ?? related.first {
+            next = r
+        }
+        guard let v = next, viewIfLoaded?.window != nil || UIApplication.shared.applicationState == .background else { return }
+        toast(self, "Phát tiếp: \(v.title)")
+        load(v, start: 0)
     }
 
     private func saveProgress(force: Bool) {
@@ -454,7 +722,6 @@ final class WatchController: UIViewController {
                 Library.shared.quality = q
                 let t = self.player.currentTime().seconds
                 if t.isFinite && t > 1 { self.resumeAt = t }
-                self.refreshed = false
                 self.updateButtons()
                 self.startPlayback()
             })
@@ -463,14 +730,20 @@ final class WatchController: UIViewController {
         present(sheet: a, from: qualityButton)
     }
 
+    private func setSpeed(_ s: Float, remember: Bool) {
+        speed = s
+        if player.rate > 0 { player.rate = s }
+        if remember { Library.shared.setSpeed(s, forChannel: video.channelId) }
+        updateButtons()
+    }
+
     @objc private func chooseSpeed() {
-        let a = UIAlertController(title: "Tốc độ phát", message: nil, preferredStyle: .actionSheet)
-        for s: Float in [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] {
+        let a = UIAlertController(title: "Tốc độ phát",
+                                  message: Library.shared.speedPerChannel ? "Tốc độ được nhớ riêng cho kênh này." : nil,
+                                  preferredStyle: .actionSheet)
+        for s: Float in [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] {
             a.addAction(UIAlertAction(title: String(format: "%gx", s) + (s == speed ? " ✓" : ""), style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                self.speed = s
-                if self.player.rate > 0 { self.player.rate = s }
-                self.updateButtons()
+                self?.setSpeed(s, remember: true)
             })
         }
         a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
@@ -484,7 +757,7 @@ final class WatchController: UIViewController {
     }
 }
 
-/// Một dòng video liên quan: ảnh nhỏ + tiêu đề + kênh.
+/// Một dòng video: ảnh nhỏ + tiêu đề + kênh.
 final class RelatedRow: UIControl {
     let video: Video
     private let thumb = UIImageView()
@@ -499,8 +772,11 @@ final class RelatedRow: UIControl {
         thumb.clipsToBounds = true
         thumb.layer.cornerRadius = 6
         thumb.backgroundColor = Theme.card
-        thumb.isUserInteractionEnabled = false
-        thumb.setRemote(Core.shared.thumbURL(video.id))
+        if let t = video.dearrowTime {
+            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id))
+        } else {
+            thumb.setRemote(Core.shared.thumbURL(video.id))
+        }
         title.text = video.title
         title.numberOfLines = 2
         title.font = UIFont.systemFont(ofSize: 15, weight: .semibold)

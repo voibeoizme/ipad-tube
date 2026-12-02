@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 struct Video: Codable, Equatable {
     var id: String
@@ -11,6 +11,18 @@ struct Video: Codable, Equatable {
     var date: Double?
     var dateText: String?
     var live: Bool
+    var short: Bool?
+    /// "video" (mặc định), "channel" hoặc "playlist" (kết quả tìm kiếm)
+    var kind: String?
+    var count: Double?
+    var thumb: String?
+    var subscribers: Double?
+    /// Mốc ảnh bìa DeArrow (giây)
+    var dearrowTime: Double?
+
+    var isChannel: Bool { return kind == "channel" }
+    var isPlaylist: Bool { return kind == "playlist" }
+    var isVideo: Bool { return !isChannel && !isPlaylist }
 
     init(id: String, title: String) {
         self.id = id
@@ -30,6 +42,11 @@ struct Video: Codable, Equatable {
         date = (d["date"] as? NSNumber)?.doubleValue
         dateText = d["dateText"] as? String
         live = d["live"] as? Bool ?? false
+        short = d["short"] as? Bool
+        kind = d["type"] as? String
+        count = (d["count"] as? NSNumber)?.doubleValue
+        thumb = d["thumb"] as? String
+        subscribers = (d["subscribers"] as? NSNumber)?.doubleValue
     }
 
     static func list(_ any: Any?) -> [Video] {
@@ -40,6 +57,12 @@ struct Video: Codable, Equatable {
 
     /// Dòng phụ: kênh · lượt xem · thời gian
     var meta: String {
+        if isChannel {
+            return subscribers.map { Fmt.subscribers($0) } ?? "Kênh"
+        }
+        if isPlaylist {
+            return "Playlist" + (count.map { " · \(Int($0)) video" } ?? "")
+        }
         var parts: [String] = []
         if let v = views { parts.append(Fmt.views(v)) }
         if live {
@@ -92,6 +115,7 @@ enum Fmt {
     }
 
     static func views(_ n: Double) -> String { return short(n) + " lượt xem" }
+    static func count(_ n: Double) -> String { return short(n) }
     static func subscribers(_ n: Double) -> String { return short(n) + " người đăng ký" }
 
     static func ago(_ ts: Double) -> String {
@@ -112,4 +136,30 @@ func youtubeID(from text: String) -> String? {
     let ns = text as NSString
     guard let m = re.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length)) else { return nil }
     return ns.substring(with: m.range(at: 1))
+}
+
+/// Đổi "1:02:03" / "12:34" thành giây.
+func parseTimestamp(_ s: String) -> Double? {
+    let parts = s.split(separator: ":").compactMap { Double($0) }
+    guard parts.count >= 2, parts.count <= 3 else { return nil }
+    return parts.reduce(0) { $0 * 60 + $1 }
+}
+
+/// Bọc mốc thời gian (12:34, 1:02:03) trong văn bản thành liên kết tube-seek://giây.
+func linkify(_ text: String, font: UIFont, color: UIColor, link: UIColor) -> NSAttributedString {
+    let a = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+    let ns = text as NSString
+    if let re = try? NSRegularExpression(pattern: "(?<![\\d:])(\\d{1,2}:)?\\d{1,2}:\\d{2}(?![\\d:])", options: []) {
+        for m in re.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length)) {
+            if let t = parseTimestamp(ns.substring(with: m.range)), let u = URL(string: "tube-seek://\(Int(t))") {
+                a.addAttributes([.link: u, .foregroundColor: link], range: m.range)
+            }
+        }
+    }
+    if let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        for m in det.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length)) {
+            if let u = m.url { a.addAttributes([.link: u, .foregroundColor: link], range: m.range) }
+        }
+    }
+    return a
 }

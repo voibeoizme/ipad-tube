@@ -1,7 +1,7 @@
 import UIKit
 
-/// Lưới video dùng chung cho Trang chủ, Tìm kiếm, Kênh, Thư viện.
-/// Lớp con ghi đè `reload()` (và `loadMore()` nếu có trang tiếp).
+/// Lưới video dùng chung cho Trang chủ, Tìm kiếm, Kênh, Playlist, Thư viện.
+/// Lớp con ghi đè `reload()`; trang tiếp theo tự tải qua `more` khi có `pager`.
 class VideoGridController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     let layout = UICollectionViewFlowLayout()
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -13,6 +13,16 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     var pager: Int?
     var loadingMore = false
     var allowsRefresh = true
+    /// Áp dụng bộ lọc nội dung (ẩn Shorts, kênh bị chặn…)
+    var applyFilters = true
+    /// Thanh nằm trên lưới (chip chọn mục)
+    var topBar: UIView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let b = topBar { view.addSubview(b) }
+            view.setNeedsLayout()
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -25,8 +35,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
         collection.dataSource = self
         collection.delegate = self
         collection.register(VideoCell.self, forCellWithReuseIdentifier: VideoCell.reuse)
-        collection.frame = view.bounds
-        collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        collection.indicatorStyle = Theme.dark ? .white : .black
         view.addSubview(collection)
         if allowsRefresh {
             refresh.tintColor = Theme.sub
@@ -34,6 +43,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
             collection.refreshControl = refresh
         }
         spinner.hidesWhenStopped = true
+        spinner.color = Theme.sub
         view.addSubview(spinner)
         messageLabel.textColor = Theme.sub
         messageLabel.font = UIFont.systemFont(ofSize: 16)
@@ -52,10 +62,19 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         let b = view.bounds
-        spinner.center = CGPoint(x: b.midX, y: b.midY)
+        var top: CGFloat = 0
+        if let bar = topBar {
+            bar.frame = CGRect(x: 0, y: 0, width: b.width, height: 50)
+            top = 50
+        }
+        let old = collection.frame.width
+        collection.frame = CGRect(x: 0, y: top, width: b.width, height: b.height - top)
+        if old != collection.frame.width { layout.invalidateLayout() }
+        let cb = collection.frame
+        spinner.center = CGPoint(x: cb.midX, y: cb.midY)
         let w = min(b.width - 64, 460)
         let ms = messageLabel.sizeThatFits(CGSize(width: w, height: 400))
-        messageLabel.frame = CGRect(x: (b.width - w) / 2, y: b.midY - ms.height - 10, width: w, height: ms.height)
+        messageLabel.frame = CGRect(x: (b.width - w) / 2, y: cb.midY - ms.height - 10, width: w, height: ms.height)
         actionButton.sizeToFit()
         actionButton.center = CGPoint(x: b.midX, y: messageLabel.frame.maxY + 28)
     }
@@ -73,13 +92,24 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
         if items.isEmpty && !refresh.isRefreshing { spinner.startAnimating() }
     }
 
+    func prepare(_ list: [Video]) -> [Video] {
+        return applyFilters ? Library.shared.filter(list) : list
+    }
+
     func show(_ newItems: [Video], pager: Int?, empty: String = "Không có video nào") {
         spinner.stopAnimating()
         refresh.endRefreshing()
-        items = newItems
+        items = Branding.shared.apply(prepare(newItems))
         self.pager = pager
         collection.reloadData()
-        if items.isEmpty { showMessage(empty) } else { messageLabel.isHidden = true; actionButton.isHidden = true }
+        if items.isEmpty {
+            showMessage(empty)
+            if pager != nil { loadMore() } // cả trang bị lọc hết: thử trang sau
+        } else {
+            messageLabel.isHidden = true
+            actionButton.isHidden = true
+        }
+        fetchBranding(items)
     }
 
     func showError(_ e: CoreError) {
@@ -106,7 +136,20 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     /// Lớp con ghi đè.
     func reload() { refresh.endRefreshing() }
 
-    /// Mặc định: tải trang tiếp theo qua `more`.
+    func append(_ more: [Video]) {
+        let fresh = Branding.shared.apply(prepare(more).filter { n in !items.contains(n) })
+        guard !fresh.isEmpty else { return }
+        let start = items.count
+        items += fresh
+        if start == 0 {
+            messageLabel.isHidden = true
+            collection.reloadData()
+        } else {
+            collection.insertItems(at: (start..<items.count).map { IndexPath(item: $0, section: 0) })
+        }
+        fetchBranding(fresh)
+    }
+
     func loadMore() {
         guard let p = pager, !loadingMore else { return }
         loadingMore = true
@@ -114,13 +157,23 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
             guard let self = self else { return }
             self.loadingMore = false
             if case .success(let v) = r, let d = v as? [String: Any] {
-                let more = Video.list(d["items"]).filter { n in !self.items.contains(n) }
                 self.pager = d["pager"] as? Int
-                if !more.isEmpty {
-                    let start = self.items.count
-                    self.items += more
-                    let paths = (start..<self.items.count).map { IndexPath(item: $0, section: 0) }
-                    self.collection.insertItems(at: paths)
+                let list = Video.list(d["items"])
+                let before = self.items.count
+                self.append(list)
+                if self.items.count == before && self.pager != nil { self.loadMore() }
+            }
+        }
+    }
+
+    /// DeArrow: đổi tiêu đề/ảnh bìa theo cộng đồng (nếu bật).
+    private func fetchBranding(_ list: [Video]) {
+        Branding.shared.fetch(list) { [weak self] in
+            guard let self = self else { return }
+            self.items = Branding.shared.apply(self.items)
+            for c in self.collection.visibleCells {
+                if let ip = self.collection.indexPath(for: c), ip.item < self.items.count {
+                    (c as? VideoCell)?.configure(self.items[ip.item])
                 }
             }
         }
@@ -151,43 +204,123 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     }
 
     func collectionView(_ cv: UICollectionView, didSelectItemAt ip: IndexPath) {
-        openVideo(items[ip.item])
+        open(items[ip.item], index: ip.item)
     }
 
     func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt ip: IndexPath) {
         if ip.item >= items.count - 6 { loadMore() }
     }
 
-    func openVideo(_ v: Video, start: Double? = nil) {
-        navigationController?.pushViewController(WatchController(video: v, start: start), animated: true)
+    /// Hàng chờ khi mở một video từ lưới này (lớp con như Playlist ghi đè).
+    func queue(startingAt index: Int) -> [Video] { return [] }
+
+    func open(_ v: Video, index: Int) {
+        if v.isChannel {
+            navigationController?.pushViewController(ChannelController(id: v.id, name: v.title), animated: true)
+        } else if v.isPlaylist {
+            navigationController?.pushViewController(PlaylistController(id: v.id, name: v.title), animated: true)
+        } else {
+            openVideo(v, queue: queue(startingAt: index))
+        }
+    }
+
+    func openVideo(_ v: Video, start: Double? = nil, queue: [Video] = []) {
+        navigationController?.pushViewController(WatchController(video: v, start: start, queue: queue), animated: true)
     }
 
     @objc func longPress(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began, let ip = collection.indexPathForItem(at: g.location(in: collection)),
               let cell = collection.cellForItem(at: ip) else { return }
-        videoMenu(items[ip.item], from: cell)
+        itemMenu(items[ip.item], from: cell)
     }
 
-    /// Menu khi giữ lâu một video. Lớp con có thể thêm mục.
+    /// Menu khi giữ lâu. Lớp con có thể thêm mục.
     func extraActions(for v: Video) -> [UIAlertAction] { return [] }
 
-    func videoMenu(_ v: Video, from source: UIView) {
+    func itemMenu(_ v: Video, from source: UIView) {
         let a = UIAlertController(title: v.title, message: nil, preferredStyle: .actionSheet)
         let lib = Library.shared
-        a.addAction(UIAlertAction(title: lib.isLater(v.id) ? "Bỏ khỏi Xem sau" : "Thêm vào Xem sau", style: .default) { _ in
-            lib.toggleLater(v)
-        })
-        if let cid = v.channelId, !cid.isEmpty {
-            a.addAction(UIAlertAction(title: "Mở kênh \(v.channel ?? "")", style: .default) { [weak self] _ in
-                self?.navigationController?.pushViewController(ChannelController(id: cid, name: v.channel), animated: true)
+        if v.isVideo {
+            a.addAction(UIAlertAction(title: lib.isLater(v.id) ? "Bỏ khỏi Xem sau" : "Thêm vào Xem sau", style: .default) { _ in
+                lib.toggleLater(v)
+            })
+            a.addAction(UIAlertAction(title: "Xem từ đầu", style: .default) { [weak self] _ in self?.openVideo(v, start: 0) })
+            a.addAction(UIAlertAction(title: "Chỉ nghe tiếng", style: .default) { [weak self] _ in
+                let w = WatchController(video: v, start: nil, queue: [])
+                w.audioOnly = true
+                self?.navigationController?.pushViewController(w, animated: true)
             })
         }
-        a.addAction(UIAlertAction(title: "Xem từ đầu", style: .default) { [weak self] _ in self?.openVideo(v, start: 0) })
+        let cid = v.isChannel ? v.id : (v.channelId ?? "")
+        let cname = v.isChannel ? v.title : (v.channel ?? "")
+        if !cid.isEmpty {
+            if !v.isChannel {
+                a.addAction(UIAlertAction(title: "Mở kênh \(cname)", style: .default) { [weak self] _ in
+                    self?.navigationController?.pushViewController(ChannelController(id: cid, name: cname), animated: true)
+                })
+            }
+            a.addAction(UIAlertAction(title: "Chặn kênh \(cname)", style: .destructive) { [weak self] _ in
+                lib.block(Channel(id: cid, name: cname, avatar: nil))
+                guard let self = self else { return }
+                self.items = lib.filter(self.items)
+                self.collection.reloadData()
+                toast(self, "Đã chặn \(cname). Bỏ chặn trong Cài đặt › Lọc nội dung.")
+            })
+        }
+        a.addAction(UIAlertAction(title: "Chia sẻ link", style: .default) { [weak self] _ in
+            self?.share(v, from: source)
+        })
         extraActions(for: v).forEach { a.addAction($0) }
         a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
         a.popoverPresentationController?.sourceView = source
         a.popoverPresentationController?.sourceRect = source.bounds
         present(a, animated: true, completion: nil)
+    }
+
+    func share(_ v: Video, from source: UIView) {
+        let link: String
+        if v.isChannel { link = "https://www.youtube.com/channel/\(v.id)" }
+        else if v.isPlaylist { link = "https://www.youtube.com/playlist?list=\(v.id)" }
+        else { link = "https://youtu.be/\(v.id)" }
+        guard let url = URL(string: link) else { return }
+        let s = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        s.popoverPresentationController?.sourceView = source
+        s.popoverPresentationController?.sourceRect = source.bounds
+        present(s, animated: true, completion: nil)
+    }
+}
+
+/// Bộ nhớ DeArrow: tiêu đề và mốc ảnh bìa đã lấy.
+final class Branding {
+    static let shared = Branding()
+    private var cache: [String: (title: String?, time: Double?)] = [:]
+    private var asked = Set<String>()
+
+    func apply(_ list: [Video]) -> [Video] {
+        guard Library.shared.dearrow else { return list }
+        return list.map { v in
+            guard v.isVideo, let b = cache[v.id] else { return v }
+            var n = v
+            if let t = b.title, !t.isEmpty { n.title = t }
+            n.dearrowTime = b.time
+            return n
+        }
+    }
+
+    func fetch(_ list: [Video], done: @escaping () -> Void) {
+        guard Library.shared.dearrow else { return }
+        let ids = list.filter { $0.isVideo && !asked.contains($0.id) }.map { $0.id }
+        guard !ids.isEmpty else { return }
+        ids.forEach { asked.insert($0) }
+        Core.shared.call("branding", ["ids": ids]) { [weak self] r in
+            guard let self = self, case .success(let v) = r, let map = v as? [String: Any] else { return }
+            for (id, any) in map {
+                if let d = any as? [String: Any] {
+                    self.cache[id] = (d["title"] as? String, (d["thumbTime"] as? NSNumber)?.doubleValue)
+                }
+            }
+            if !map.isEmpty { done() }
+        }
     }
 }
 

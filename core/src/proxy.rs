@@ -7,9 +7,11 @@
 //! - `/seg/:id?u=`              đoạn video của HLS gốc
 //! - `/dash/:id/master.m3u8?q=` HLS tự tạo từ luồng DASH
 //! - `/dash/:id/:itag/index.m3u8`, `/dseg/:id/:itag/:a-:b`
-//! - `/raw/:id/:itag`           MP4 liền (hình + tiếng), hỗ trợ Range
+//! - `/raw/:id/:itag`           MP4 liền (hình + tiếng) hoặc M4A (chỉ tiếng), hỗ trợ Range
+//! - `/dthumb/:id?t=`           ảnh bìa DeArrow
+//! - `/subs/:id/:n.m3u8|.vtt`   phụ đề WebVTT cho HLS
 
-use crate::{api, dash, Core};
+use crate::{api, dash, services, Core};
 use anyhow::{anyhow, bail, Result};
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -35,6 +37,8 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/dash/:id/:itag/index.m3u8", get(dash_media))
         .route("/dseg/:id/:itag/:range", get(dash_seg))
         .route("/raw/:id/:itag", get(raw))
+        .route("/dthumb/:id", get(dthumb))
+        .route("/subs/:id/:file", get(subs))
         .with_state(core)
 }
 
@@ -58,6 +62,7 @@ fn allowed_host(u: &Url) -> bool {
         && [".googlevideo.com", ".youtube.com", ".ytimg.com", ".ggpht.com", ".googleusercontent.com"]
             .iter()
             .any(|d| h.ends_with(d) || h == &d[1..])
+        || h == "dearrow-thumb.ajay.app"
 }
 
 fn parse_allowed(u: &str) -> std::result::Result<Url, Err> {
@@ -274,7 +279,8 @@ async fn hls_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ>
     }
     let base = Url::parse(&src).map_err(|e| anyhow!(e))?;
     let text = resp.text().await.map_err(|e| anyhow!(e))?;
-    Ok(m3u8(rewrite_master(&text, &base, &id, qq.q.unwrap_or(720))))
+    let master = rewrite_master(&text, &base, &id, qq.q.unwrap_or(720));
+    Ok(m3u8(attach_subs(&master, &subtitle_media(&id, &p))))
 }
 
 async fn hls_media(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>) -> R {
@@ -303,7 +309,7 @@ async fn dash_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ
     valid_id(&id)?;
     let p = api::player(&core, &id, false).await?;
     let (vids, audio) = dash::pick(&p, qq.q.unwrap_or(720)).ok_or_else(|| anyhow!("không có luồng DASH H.264"))?;
-    Ok(m3u8(dash::master(&id, &vids, audio)))
+    Ok(m3u8(attach_subs(&dash::master(&id, &vids, audio), &subtitle_media(&id, &p))))
 }
 
 /// URL của một luồng theo itag (hình hoặc tiếng).
@@ -379,9 +385,119 @@ async fn raw(State(core): S, Path((id, itag)): Path<(String, u32)>, h: HeaderMap
         if resp.status().as_u16() == 403 && attempt == 0 {
             continue;
         }
-        return Ok(pass(resp, Some("video/mp4"), "no-cache"));
+        let is_audio = p.audio_streams.iter().any(|a| a.itag == itag);
+        return Ok(pass(resp, Some(if is_audio { "audio/mp4" } else { "video/mp4" }), "no-cache"));
     }
     Ok(StatusCode::BAD_GATEWAY.into_response())
+}
+
+// ---------- DeArrow ----------
+
+#[derive(Deserialize)]
+struct TQ {
+    t: f64,
+}
+
+async fn dthumb(State(core): S, Path(id): Path<String>, Query(q): Query<TQ>) -> R {
+    valid_id(&id)?;
+    let resp = fetch(&core, &services::dearrow_thumb_url(&id, q.t), None, None).await?;
+    if !resp.status().is_success() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    Ok(pass(resp, None, "public, max-age=86400"))
+}
+
+// ---------- Phụ đề ----------
+
+/// Chọn phụ đề để đưa vào HLS: phụ đề do người làm trước, sau đó phụ đề tự động; tối đa 12.
+pub fn pick_subs(p: &VideoPlayer) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..p.subtitles.len()).collect();
+    idx.sort_by_key(|i| p.subtitles[*i].auto_generated);
+    idx.truncate(12);
+    idx
+}
+
+/// Các dòng EXT-X-MEDIA cho phụ đề (rỗng nếu không có).
+pub fn subtitle_media(id: &str, p: &VideoPlayer) -> String {
+    if p.details.is_live || p.details.duration == 0 {
+        return String::new();
+    }
+    let mut s = String::new();
+    for i in pick_subs(p) {
+        let sub = &p.subtitles[i];
+        let name = format!("{}{}", sub.lang_name, if sub.auto_generated { " (tự động)" } else { "" }).replace('"', "'");
+        s.push_str(&format!(
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",LANGUAGE=\"{}\",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,URI=\"/subs/{id}/{i}.m3u8\"\n",
+            sub.lang.replace('"', "")
+        ));
+    }
+    s
+}
+
+/// Thêm SUBTITLES="subs" vào mọi dòng EXT-X-STREAM-INF.
+pub fn attach_subs(master: &str, media: &str) -> String {
+    if media.is_empty() {
+        return master.to_string();
+    }
+    let mut out = String::new();
+    let mut inserted = false;
+    for line in master.lines() {
+        if line.starts_with("#EXT-X-STREAM-INF") {
+            if !inserted {
+                out.push_str(media);
+                inserted = true;
+            }
+            out.push_str(line);
+            out.push_str(",SUBTITLES=\"subs\"\n");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+async fn subs(State(core): S, Path((id, file)): Path<(String, String)>) -> R {
+    valid_id(&id)?;
+    let (n, ext) = file.split_once('.').ok_or_else(|| Err(StatusCode::NOT_FOUND, "tệp hỏng".into()))?;
+    let i: usize = n.parse().map_err(|_| Err(StatusCode::NOT_FOUND, "tệp hỏng".into()))?;
+    let p = api::player(&core, &id, false).await?;
+    let sub = p.subtitles.get(i).ok_or_else(|| Err(StatusCode::NOT_FOUND, "không có phụ đề".into()))?;
+    let dur = p.details.duration.max(1);
+    if ext == "m3u8" {
+        return Ok(m3u8(format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{dur}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:{dur}.0,\n/subs/{id}/{i}.vtt\n#EXT-X-ENDLIST\n"
+        )));
+    }
+    let mut url = Url::parse(&sub.url).map_err(|e| anyhow!(e))?;
+    let pairs: Vec<(String, String)> =
+        url.query_pairs().filter(|(k, _)| k != "fmt").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    url.query_pairs_mut().clear().extend_pairs(pairs).append_pair("fmt", "vtt");
+    let resp = fetch(&core, url.as_str(), Some(&ua(&core, &p)), None).await?;
+    let text = resp.text().await.map_err(|e| anyhow!(e))?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/vtt; charset=utf-8"), (header::CACHE_CONTROL, "max-age=3600")],
+        fix_vtt(&text),
+    )
+        .into_response())
+}
+
+/// iOS cần dòng X-TIMESTAMP-MAP ngay sau "WEBVTT" để khớp phụ đề với video HLS.
+pub fn fix_vtt(text: &str) -> String {
+    let body = text.trim_start_matches('\u{feff}');
+    let mut lines = body.lines();
+    let first = lines.next().unwrap_or("");
+    let first = if first.starts_with("WEBVTT") { first } else { "WEBVTT" };
+    let rest: Vec<&str> = if body.starts_with("WEBVTT") { lines.collect() } else { body.lines().collect() };
+    let mut out = format!("{first}\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n");
+    for l in rest {
+        if l.starts_with("X-TIMESTAMP-MAP") {
+            continue;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -417,6 +533,16 @@ https://manifest.googlevideo.com/a/240/index.m3u8\n\
         assert!(out.contains("#EXT-X-MAP:URI=\"/seg/abcdefghijk?u=https%3A%2F%2Fmanifest.googlevideo.com%2Fp%2Finit.mp4\""));
         assert!(out.contains("\n/seg/abcdefghijk?u=https%3A%2F%2Frr1---sn-x.googlevideo.com%2Fvideoplayback%2Fsq%2F0\n"));
         assert!(out.ends_with("#EXT-X-ENDLIST\n"));
+    }
+
+    #[test]
+    fn subs_attach_and_vtt() {
+        let m = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1x1\n/a.m3u8\n";
+        let out = attach_subs(m, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",URI=\"x\"\n");
+        assert!(out.contains("RESOLUTION=1x1,SUBTITLES=\"subs\"\n/a.m3u8"));
+        assert!(out.find("TYPE=SUBTITLES").unwrap() < out.find("STREAM-INF").unwrap());
+        let v = fix_vtt("WEBVTT\nKind: captions\n\n00:00.000 --> 00:01.000\nxin chào\n");
+        assert!(v.starts_with("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\nKind: captions"));
     }
 
     #[test]

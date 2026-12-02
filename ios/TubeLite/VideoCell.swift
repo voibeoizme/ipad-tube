@@ -40,15 +40,47 @@ final class VideoCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private var isChannel = false
+
     func configure(_ v: Video) {
-        thumb.setRemote(Core.shared.thumbURL(v.id))
+        isChannel = v.isChannel
+        backgroundColor = .clear
+        thumb.backgroundColor = Theme.card
+        titleLabel.textColor = Theme.text
+        channelLabel.textColor = Theme.sub
+        metaLabel.textColor = Theme.sub
+        if v.isChannel {
+            thumb.contentMode = .scaleAspectFill
+            thumb.setRemote(Core.shared.imageURL(v.avatar))
+        } else if v.isPlaylist {
+            thumb.contentMode = .scaleAspectFill
+            thumb.setRemote(Core.shared.imageURL(v.thumb), fallback: nil)
+        } else if let t = v.dearrowTime {
+            thumb.contentMode = .scaleAspectFill
+            thumb.setRemote(Core.shared.local("/dthumb/\(v.id)?t=\(t)"), fallback: Core.shared.thumbURL(v.id))
+        } else {
+            thumb.contentMode = .scaleAspectFill
+            thumb.setRemote(Core.shared.thumbURL(v.id))
+        }
         titleLabel.text = v.title
-        channelLabel.text = v.channel
-        metaLabel.text = v.meta
-        durationLabel.text = v.live ? "TRỰC TIẾP" : Fmt.duration(v.duration)
-        durationLabel.backgroundColor = v.live ? Theme.accent : UIColor(white: 0, alpha: 0.75)
-        durationLabel.isHidden = durationLabel.text?.isEmpty ?? true
-        if let h = Library.shared.position(of: v.id), h.position > 10 {
+        titleLabel.textAlignment = v.isChannel ? .center : .natural
+        channelLabel.textAlignment = titleLabel.textAlignment
+        metaLabel.textAlignment = titleLabel.textAlignment
+        channelLabel.text = v.isChannel ? (v.subscribers.map { Fmt.subscribers($0) } ?? "Kênh") : v.channel
+        metaLabel.text = v.isChannel ? "" : v.meta
+        if v.isPlaylist {
+            durationLabel.text = "☰ " + (v.count.map { "\(Int($0))" } ?? "Playlist")
+            durationLabel.backgroundColor = UIColor(white: 0, alpha: 0.75)
+        } else if v.short == true {
+            durationLabel.text = "SHORTS"
+            durationLabel.backgroundColor = Theme.accent
+        } else {
+            durationLabel.text = v.live ? "TRỰC TIẾP" : Fmt.duration(v.duration)
+            durationLabel.backgroundColor = v.live ? Theme.accent : UIColor(white: 0, alpha: 0.75)
+        }
+        durationLabel.isHidden = v.isChannel || (durationLabel.text?.isEmpty ?? true)
+        progress.backgroundColor = Theme.accent
+        if v.isVideo, let h = Library.shared.position(of: v.id), h.position > 10 {
             progressValue = CGFloat(h.progress)
         } else {
             progressValue = 0
@@ -60,12 +92,20 @@ final class VideoCell: UICollectionViewCell {
         super.layoutSubviews()
         let w = contentView.bounds.width
         let th = round(w * 9 / 16)
-        thumb.frame = CGRect(x: 0, y: 0, width: w, height: th)
+        if isChannel {
+            let d = th - 8
+            thumb.frame = CGRect(x: (w - d) / 2, y: 4, width: d, height: d)
+            thumb.layer.cornerRadius = d / 2
+        } else {
+            thumb.frame = CGRect(x: 0, y: 0, width: w, height: th)
+            thumb.layer.cornerRadius = 8
+        }
         durationLabel.sizeToFit()
         let ds = durationLabel.bounds.size
-        durationLabel.frame = CGRect(x: w - ds.width - 6, y: th - ds.height - 6, width: ds.width, height: ds.height)
-        progress.isHidden = progressValue <= 0
-        progress.frame = CGRect(x: 0, y: th - 4, width: w * progressValue, height: 4)
+        let tw = thumb.bounds.width
+        durationLabel.frame = CGRect(x: tw - ds.width - 6, y: th - ds.height - 6, width: ds.width, height: ds.height)
+        progress.isHidden = progressValue <= 0 || isChannel
+        progress.frame = CGRect(x: 0, y: th - 4, width: tw * progressValue, height: 4)
         let tsize = titleLabel.sizeThatFits(CGSize(width: w, height: 40))
         titleLabel.frame = CGRect(x: 0, y: th + 8, width: w, height: min(tsize.height, 40))
         channelLabel.frame = CGRect(x: 0, y: titleLabel.frame.maxY + 4, width: w, height: 16)

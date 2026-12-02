@@ -1,16 +1,37 @@
 //! Các hàm mà giao diện Swift gọi qua `tube_call(method, args_json)`.
 
-use crate::{dash, Core};
+use crate::{dash, services, subs_io, Core};
 use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
-use rustypipe::model::richtext::ToPlaintext;
-use rustypipe::model::{ChannelTag, Thumbnail, UrlTarget, VideoCodec, VideoItem, VideoPlayer};
-use rustypipe::model::{AudioCodec, VideoFormat};
 use rustypipe::model::paginator::Paginator;
+use rustypipe::model::richtext::ToPlaintext;
+use rustypipe::model::{
+    AudioCodec, AudioFormat, ChannelTag, Comment, Thumbnail, UrlTarget, VideoCodec, VideoFormat, VideoItem, VideoPlayer,
+    YouTubeItem,
+};
+use rustypipe::param::search_filter::{Feature, ItemType, Length, Order, SearchFilter, UploadDate};
+use rustypipe::param::ChannelVideoTab;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-pub type Pager = Paginator<VideoItem>;
+/// Danh sách "tải thêm" đang mở.
+#[derive(Clone)]
+pub enum Pager {
+    Videos(Paginator<VideoItem>),
+    Items(Paginator<YouTubeItem>),
+    Comments(Paginator<Comment>),
+}
+
+impl Pager {
+    fn exhausted(&self) -> bool {
+        match self {
+            Pager::Videos(p) => p.is_exhausted(),
+            Pager::Items(p) => p.is_exhausted(),
+            Pager::Comments(p) => p.is_exhausted(),
+        }
+    }
+}
 
 pub fn friendly_error(e: &anyhow::Error) -> String {
     let s = format!("{e:#}");
@@ -31,22 +52,57 @@ fn arg_str<'a>(a: &'a Value, k: &str) -> &'a str {
     a[k].as_str().unwrap_or("").trim()
 }
 
+fn arg_list(a: &Value, k: &str) -> Vec<String> {
+    a[k].as_array().map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
 pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value> {
     match method {
-        "search" => search(core, arg_str(a, "q")).await,
-        "more" => more(core, a["pager"].as_u64().unwrap_or(0)).await,
-        "channel" => channel(core, arg_str(a, "id")).await,
-        "feed" => {
-            let ids: Vec<String> = a["ids"]
-                .as_array()
-                .map(|x| x.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            feed(core, ids).await
+        "search" => search(core, a).await,
+        "suggest" => {
+            let q = arg_str(a, "q");
+            if q.is_empty() {
+                return Ok(json!([]));
+            }
+            Ok(json!(core.rp.query().search_suggestion(q).await.unwrap_or_default()))
         }
+        "more" => more(core, a["pager"].as_u64().unwrap_or(0)).await,
+        "channel" => channel(core, arg_str(a, "id"), arg_str(a, "tab")).await,
+        "feed" => feed(core, arg_list(a, "ids")).await,
+        "foryou" => for_you(core, a).await,
+        "shorts" => shorts(core, arg_list(a, "subs"), arg_list(a, "exclude")).await,
+        "playlist" => playlist(core, arg_str(a, "id")).await,
         "video" => video(core, arg_str(a, "id")).await,
         "play" => {
             let q = a["q"].as_u64().unwrap_or(720) as u32;
-            play(core, arg_str(a, "id"), q, arg_str(a, "mode"), a["refresh"].as_bool().unwrap_or(false)).await
+            play(
+                core,
+                arg_str(a, "id"),
+                q,
+                arg_str(a, "mode"),
+                a["refresh"].as_bool().unwrap_or(false),
+                a["audio"].as_bool().unwrap_or(false),
+            )
+            .await
+        }
+        "sponsor" => services::sponsor_segments(core, arg_str(a, "id"), &arg_list(a, "categories")).await,
+        "sponsor_viewed" => services::sponsor_viewed(core, arg_str(a, "uuid")).await,
+        "sb_categories" => Ok(services::categories()),
+        "votes" => services::votes(core, arg_str(a, "id")).await,
+        "branding" => services::branding(core, arg_list(a, "ids")).await,
+        "import" => {
+            let subs = subs_io::parse(a["text"].as_str().unwrap_or(""))?;
+            Ok(json!(subs.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()))
+        }
+        "export" => {
+            let subs: Vec<(String, String)> = a["subs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| Some((s["id"].as_str()?.to_string(), s["name"].as_str().unwrap_or("").to_string())))
+                .collect();
+            let (text, ext) = subs_io::export(&subs, arg_str(a, "format"))?;
+            Ok(json!({"text": text, "ext": ext}))
         }
         "drop_pager" => {
             if let Some(id) = a["pager"].as_u64() {
@@ -84,6 +140,7 @@ fn channel_json(c: &ChannelTag) -> Value {
 
 pub fn video_json(v: &VideoItem) -> Value {
     let mut o = json!({
+        "type": "video",
         "id": v.id,
         "title": v.name,
         "duration": v.duration,
@@ -103,21 +160,66 @@ pub fn video_json(v: &VideoItem) -> Value {
     o
 }
 
+fn item_json(it: &YouTubeItem) -> Option<Value> {
+    Some(match it {
+        YouTubeItem::Video(v) => {
+            if v.is_upcoming {
+                return None;
+            }
+            video_json(v)
+        }
+        YouTubeItem::Channel(c) => json!({
+            "type": "channel",
+            "id": c.id,
+            "title": c.name,
+            "handle": c.handle,
+            "avatar": best_thumb(&c.avatar, 176),
+            "subscribers": c.subscriber_count,
+            "description": c.short_description,
+        }),
+        YouTubeItem::Playlist(p) => json!({
+            "type": "playlist",
+            "id": p.id,
+            "title": p.name,
+            "thumb": best_thumb(&p.thumbnail, 480),
+            "channel": p.channel.as_ref().map(|c| c.name.clone()),
+            "channelId": p.channel.as_ref().map(|c| c.id.clone()),
+            "count": p.video_count,
+        }),
+    })
+}
+
 fn items_json(items: &[VideoItem]) -> Vec<Value> {
     items.iter().filter(|v| !v.is_upcoming).map(video_json).collect()
 }
 
-fn store_pager(core: &Core, p: Pager) -> Option<u64> {
-    if p.is_exhausted() {
+fn comment_json(core: &Core, c: &Comment) -> Value {
+    json!({
+        "id": c.id,
+        "text": c.text.to_plaintext(),
+        "author": c.author.as_ref().map(|a| a.name.clone()),
+        "authorId": c.author.as_ref().map(|a| a.id.clone()),
+        "avatar": c.author.as_ref().and_then(|a| best_thumb(&a.avatar, 88)),
+        "date": c.publish_date_txt,
+        "likes": c.like_count,
+        "replyCount": c.reply_count,
+        "byOwner": c.by_owner,
+        "pinned": c.pinned,
+        "hearted": c.hearted,
+        "replies": if c.reply_count > 0 { store_pager(core, Pager::Comments(c.replies.clone())) } else { None },
+    })
+}
+
+pub fn store_pager(core: &Core, p: Pager) -> Option<u64> {
+    if p.exhausted() {
         return None;
     }
     let id = core.new_id();
     let mut map = core.pagers.lock().unwrap();
-    if map.len() > 40 {
-        // giữ bộ nhớ gọn: bỏ các danh sách cũ nhất
+    if map.len() > 200 {
         let mut keys: Vec<u64> = map.keys().copied().collect();
         keys.sort_unstable();
-        for k in keys.iter().take(map.len() - 30) {
+        for k in keys.iter().take(map.len() - 150) {
             map.remove(k);
         }
     }
@@ -125,14 +227,80 @@ fn store_pager(core: &Core, p: Pager) -> Option<u64> {
     Some(id)
 }
 
-// ---------- Tìm kiếm, kênh, bảng tin ----------
+async fn more(core: &Arc<Core>, id: u64) -> Result<Value> {
+    let p = core.pagers.lock().unwrap().get(&id).cloned();
+    let Some(p) = p else { return Ok(json!({"items": [], "pager": null})) };
+    let q = core.rp.query();
+    let (items, next): (Vec<Value>, Option<Pager>) = match p {
+        Pager::Videos(p) => match p.next(&q).await? {
+            Some(n) => (items_json(&n.items), Some(Pager::Videos(n))),
+            None => (vec![], None),
+        },
+        Pager::Items(p) => match p.next(&q).await? {
+            Some(n) => (n.items.iter().filter_map(item_json).collect(), Some(Pager::Items(n))),
+            None => (vec![], None),
+        },
+        Pager::Comments(p) => match p.next(&q).await? {
+            Some(n) => (n.items.iter().map(|c| comment_json(core, c)).collect(), Some(Pager::Comments(n))),
+            None => (vec![], None),
+        },
+    };
+    let mut map = core.pagers.lock().unwrap();
+    let keep = matches!(&next, Some(n) if !n.exhausted()) && !items.is_empty();
+    if keep {
+        map.insert(id, next.unwrap());
+    } else {
+        map.remove(&id);
+    }
+    Ok(json!({"items": items, "pager": if keep { Some(id) } else { None }}))
+}
+
+// ---------- Tìm kiếm ----------
 
 fn looks_like_link(q: &str) -> bool {
     let l = q.to_lowercase();
     l.contains("youtu.be/") || l.contains("youtube.com/") || (l.starts_with('@') && !l.contains(' '))
 }
 
-async fn search(core: &Arc<Core>, q: &str) -> Result<Value> {
+fn build_filter(a: &Value) -> SearchFilter {
+    let mut f = SearchFilter::new();
+    f = f.sort_opt(match arg_str(a, "sort") {
+        "date" => Some(Order::Date),
+        "views" => Some(Order::Views),
+        "rating" => Some(Order::Rating),
+        _ => None,
+    });
+    f = f.date_opt(match arg_str(a, "date") {
+        "hour" => Some(UploadDate::Hour),
+        "day" => Some(UploadDate::Day),
+        "week" => Some(UploadDate::Week),
+        "month" => Some(UploadDate::Month),
+        "year" => Some(UploadDate::Year),
+        _ => None,
+    });
+    f = f.length_opt(match arg_str(a, "length") {
+        "short" => Some(Length::Short),
+        "medium" => Some(Length::Medium),
+        "long" => Some(Length::Long),
+        _ => None,
+    });
+    f = f.item_type_opt(match arg_str(a, "type") {
+        "video" => Some(ItemType::Video),
+        "channel" => Some(ItemType::Channel),
+        "playlist" => Some(ItemType::Playlist),
+        _ => None,
+    });
+    if a["live"].as_bool() == Some(true) {
+        f = f.feature(Feature::IsLive);
+    }
+    if a["subtitles"].as_bool() == Some(true) {
+        f = f.feature(Feature::Subtitles);
+    }
+    f
+}
+
+async fn search(core: &Arc<Core>, a: &Value) -> Result<Value> {
+    let q = arg_str(a, "q");
     if q.is_empty() {
         bail!("Hãy nhập từ khoá");
     }
@@ -142,40 +310,21 @@ async fn search(core: &Arc<Core>, q: &str) -> Result<Value> {
                 return Ok(json!({"target": {"type": "video", "id": id, "t": start_time}}))
             }
             Ok(UrlTarget::Channel { id }) => return Ok(json!({"target": {"type": "channel", "id": id}})),
+            Ok(UrlTarget::Playlist { id }) => return Ok(json!({"target": {"type": "playlist", "id": id}})),
             _ => {}
         }
     }
-    let r = core.rp.query().search::<VideoItem, _>(q).await?;
-    let items = items_json(&r.items.items);
+    let filter = build_filter(a);
+    let r = core.rp.query().search_filter::<YouTubeItem, _>(q, &filter).await?;
+    let items: Vec<Value> = r.items.items.iter().filter_map(item_json).collect();
     Ok(json!({
         "items": items,
-        "pager": store_pager(core, r.items),
+        "pager": store_pager(core, Pager::Items(r.items)),
         "corrected": r.corrected_query,
     }))
 }
 
-async fn more(core: &Arc<Core>, id: u64) -> Result<Value> {
-    let p = core.pagers.lock().unwrap().get(&id).cloned();
-    let Some(p) = p else { return Ok(json!({"items": [], "pager": null})) };
-    let next = p.next(core.rp.query()).await?;
-    let mut map = core.pagers.lock().unwrap();
-    match next {
-        Some(n) => {
-            let items = items_json(&n.items);
-            let done = n.is_exhausted() || n.items.is_empty();
-            if done {
-                map.remove(&id);
-            } else {
-                map.insert(id, n);
-            }
-            Ok(json!({"items": items, "pager": if done { None } else { Some(id) }}))
-        }
-        None => {
-            map.remove(&id);
-            Ok(json!({"items": [], "pager": null}))
-        }
-    }
-}
+// ---------- Kênh, playlist, bảng tin ----------
 
 fn is_channel_id(s: &str) -> bool {
     s.len() == 24 && s.starts_with("UC")
@@ -191,14 +340,38 @@ async fn resolve_channel(core: &Arc<Core>, id: &str) -> Result<String> {
     }
 }
 
-async fn channel(core: &Arc<Core>, id: &str) -> Result<Value> {
+async fn channel(core: &Arc<Core>, id: &str, tab: &str) -> Result<Value> {
     let id = resolve_channel(core, id).await?;
-    let c = core.rp.query().channel_videos(&id).await?;
+    let q = core.rp.query();
+    if tab == "playlists" {
+        let c = q.channel_playlists(&id).await?;
+        let items: Vec<Value> = c
+            .content
+            .items
+            .iter()
+            .map(|p| {
+                json!({"type": "playlist", "id": p.id, "title": p.name, "thumb": best_thumb(&p.thumbnail, 480),
+                       "channel": c.name, "channelId": c.id, "count": p.video_count})
+            })
+            .collect();
+        // Paginator<PlaylistItem> không gộp được vào Pager; chỉ trả trang đầu.
+        return Ok(json!({"id": c.id, "name": c.name, "items": items, "pager": null,
+                         "avatar": best_thumb(&c.avatar, 176), "subscribers": c.subscriber_count}));
+    }
+    let t = match tab {
+        "shorts" => ChannelVideoTab::Shorts,
+        "live" => ChannelVideoTab::Live,
+        _ => ChannelVideoTab::Videos,
+    };
+    let c = q.channel_videos_tab(&id, t).await?;
     let mut items = items_json(&c.content.items);
     for it in items.iter_mut() {
         if it["channel"].is_null() {
             it["channel"] = json!(c.name);
             it["channelId"] = json!(c.id);
+        }
+        if tab == "shorts" {
+            it["short"] = json!(true);
         }
     }
     Ok(json!({
@@ -208,9 +381,30 @@ async fn channel(core: &Arc<Core>, id: &str) -> Result<Value> {
         "subscribers": c.subscriber_count,
         "videoCount": c.video_count,
         "avatar": best_thumb(&c.avatar, 176),
+        "banner": best_thumb(&c.banner, 1280),
         "description": c.description,
+        "hasShorts": c.has_shorts,
+        "hasLive": c.has_live,
         "items": items,
-        "pager": store_pager(core, c.content),
+        "pager": store_pager(core, Pager::Videos(c.content)),
+    }))
+}
+
+async fn playlist(core: &Arc<Core>, id: &str) -> Result<Value> {
+    if id.is_empty() {
+        bail!("Thiếu mã playlist");
+    }
+    let p = core.rp.query().playlist(id).await?;
+    Ok(json!({
+        "id": p.id,
+        "name": p.name,
+        "count": p.video_count,
+        "channel": p.channel.as_ref().map(|c| c.name.clone()),
+        "channelId": p.channel.as_ref().map(|c| c.id.clone()),
+        "description": p.description.as_ref().map(|d| d.to_plaintext()),
+        "updated": p.last_update_txt,
+        "items": items_json(&p.videos.items),
+        "pager": store_pager(core, Pager::Videos(p.videos)),
     }))
 }
 
@@ -222,6 +416,7 @@ async fn channel_latest(core: Arc<Core>, id: String) -> std::result::Result<Vec<
             .iter()
             .map(|v| {
                 json!({
+                    "type": "video",
                     "id": v.id,
                     "title": v.name,
                     "views": v.view_count,
@@ -249,7 +444,7 @@ async fn channel_latest(core: Arc<Core>, id: String) -> std::result::Result<Vec<
     }
 }
 
-async fn feed(core: &Arc<Core>, ids: Vec<String>) -> Result<Value> {
+async fn feed_items(core: &Arc<Core>, ids: Vec<String>) -> (Vec<Value>, Vec<String>) {
     let results: Vec<_> = futures::stream::iter(ids.into_iter().map(|id| channel_latest(core.clone(), id)))
         .buffer_unordered(6)
         .collect()
@@ -263,8 +458,130 @@ async fn feed(core: &Arc<Core>, ids: Vec<String>) -> Result<Value> {
         }
     }
     items.sort_by_key(|v| std::cmp::Reverse(v["date"].as_i64().unwrap_or(0)));
-    items.truncate(150);
+    (items, failed)
+}
+
+async fn feed(core: &Arc<Core>, ids: Vec<String>) -> Result<Value> {
+    let (mut items, failed) = feed_items(core, ids).await;
+    items.truncate(200);
     Ok(json!({"items": items, "failed": failed}))
+}
+
+/// Trộn nhiều danh sách lần lượt từng mục một, bỏ trùng.
+fn interleave(lists: Vec<Vec<Value>>, exclude: &HashSet<String>, limit: usize) -> Vec<Value> {
+    let mut seen: HashSet<String> = exclude.clone();
+    let mut out = Vec::new();
+    let mut iters: Vec<_> = lists.into_iter().map(|l| l.into_iter()).collect();
+    loop {
+        let mut any = false;
+        for it in iters.iter_mut() {
+            if let Some(v) = it.next() {
+                any = true;
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                if !id.is_empty() && seen.insert(id) {
+                    out.push(v);
+                }
+            }
+        }
+        if !any || out.len() >= limit {
+            break;
+        }
+    }
+    out.truncate(limit);
+    out
+}
+
+/// "Dành cho bạn": video liên quan tới những gì đã xem/tìm, trộn với video mới của kênh theo dõi.
+async fn for_you(core: &Arc<Core>, a: &Value) -> Result<Value> {
+    let seeds: Vec<String> = arg_list(a, "seeds").into_iter().take(6).collect();
+    let queries: Vec<String> = arg_list(a, "queries").into_iter().take(2).collect();
+    let subs = arg_list(a, "subs");
+    let exclude: HashSet<String> = arg_list(a, "exclude").into_iter().collect();
+
+    let related = futures::stream::iter(seeds.into_iter().map(|id| {
+        let core = core.clone();
+        async move {
+            match core.rp.query().video_details(&id).await {
+                Ok(d) => items_json(&d.recommended.items).into_iter().filter(|v| v["short"] != json!(true)).take(10).collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+    }))
+    .buffer_unordered(4)
+    .collect::<Vec<Vec<Value>>>();
+    let searches = futures::stream::iter(queries.into_iter().map(|q| {
+        let core = core.clone();
+        async move {
+            match core.rp.query().search::<VideoItem, _>(&q).await {
+                Ok(r) => items_json(&r.items.items).into_iter().take(8).collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+    }))
+    .buffer_unordered(2)
+    .collect::<Vec<Vec<Value>>>();
+    let recent = async {
+        if subs.is_empty() {
+            return Vec::new();
+        }
+        let (items, _) = feed_items(core, subs).await;
+        let cutoff = time::OffsetDateTime::now_utc().unix_timestamp() - 14 * 86400;
+        items.into_iter().filter(|v| v["date"].as_i64().unwrap_or(0) >= cutoff).take(30).collect::<Vec<_>>()
+    };
+    let (related, searches, recent) = tokio::join!(related, searches, recent);
+    let mut lists = related;
+    lists.extend(searches);
+    lists.push(recent);
+    let items = interleave(lists, &exclude, 120);
+    if items.is_empty() {
+        // Chưa có gì để gợi ý: dùng video thịnh hành nếu YouTube còn trang này.
+        if let Ok(t) = core.rp.query().trending().await {
+            return Ok(json!({"items": items_json(&t)}));
+        }
+    }
+    Ok(json!({"items": items}))
+}
+
+/// Shorts: lấy từ mục Shorts của các kênh theo dõi, thêm Shorts tìm được.
+async fn shorts(core: &Arc<Core>, subs: Vec<String>, exclude: Vec<String>) -> Result<Value> {
+    let exclude: HashSet<String> = exclude.into_iter().collect();
+    let from_subs = futures::stream::iter(subs.into_iter().take(12).map(|id| {
+        let core = core.clone();
+        async move {
+            match core.rp.query().channel_videos_tab(&id, ChannelVideoTab::Shorts).await {
+                Ok(c) => {
+                    let mut v = items_json(&c.content.items);
+                    v.truncate(6);
+                    for it in v.iter_mut() {
+                        it["channel"] = json!(c.name);
+                        it["channelId"] = json!(c.id);
+                        it["short"] = json!(true);
+                    }
+                    v
+                }
+                Err(_) => Vec::new(),
+            }
+        }
+    }))
+    .buffer_unordered(4)
+    .collect::<Vec<Vec<Value>>>();
+    let found = async {
+        let f = SearchFilter::new().length(Length::Short);
+        match core.rp.query().search_filter::<VideoItem, _>("#shorts", &f).await {
+            Ok(r) => items_json(&r.items.items)
+                .into_iter()
+                .filter(|v| v["duration"].as_u64().map_or(true, |d| d <= 180))
+                .map(|mut v| {
+                    v["short"] = json!(true);
+                    v
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    let (mut lists, found) = tokio::join!(from_subs, found);
+    lists.push(found);
+    Ok(json!({"items": interleave(lists, &exclude, 100)}))
 }
 
 // ---------- Video ----------
@@ -286,12 +603,15 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
                 "live": d.is_live,
                 "chapters": d.chapters.iter().map(|c| json!({"title": c.name, "t": c.position})).collect::<Vec<_>>(),
                 "related": items_json(&d.recommended.items),
+                "commentCount": d.top_comments.count,
             });
             let cj = channel_json(&d.channel);
             for (k, v) in cj.as_object().unwrap() {
                 o[k] = v.clone();
             }
-            o["relatedPager"] = json!(store_pager(core, d.recommended));
+            o["relatedPager"] = json!(store_pager(core, Pager::Videos(d.recommended)));
+            o["topComments"] = json!(store_pager(core, Pager::Comments(d.top_comments)));
+            o["latestComments"] = json!(store_pager(core, Pager::Comments(d.latest_comments)));
             Ok(o)
         }
         Err(e) => {
@@ -327,6 +647,9 @@ pub async fn player(core: &Arc<Core>, id: &str, refresh: bool) -> Result<Arc<Vid
     let mut map = core.players.lock().await;
     map.retain(|_, v| v.valid_until > now);
     map.insert(id.to_string(), p.clone());
+    if refresh {
+        core.dash_index.lock().await.retain(|k, _| !k.starts_with(id));
+    }
     Ok(p)
 }
 
@@ -347,7 +670,18 @@ fn progressive(p: &VideoPlayer, q: u32) -> Option<u32> {
         .map(|s| s.itag)
 }
 
-async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool) -> Result<Value> {
+/// Luồng tiếng AAC tốt nhất (bản gốc nếu video có nhiều bản lồng tiếng).
+pub fn best_audio(p: &VideoPlayer) -> Option<u32> {
+    let ok = |a: &&rustypipe::model::AudioStream| a.codec == AudioCodec::Mp4a && a.format == AudioFormat::M4a;
+    p.audio_streams
+        .iter()
+        .filter(|a| ok(a) && a.track.as_ref().map_or(true, |t| t.is_default))
+        .max_by_key(|a| a.bitrate)
+        .or_else(|| p.audio_streams.iter().filter(ok).max_by_key(|a| a.bitrate))
+        .map(|a| a.itag)
+}
+
+async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, audio: bool) -> Result<Value> {
     if id.len() != 11 {
         bail!("Mã video không hợp lệ");
     }
@@ -366,8 +700,16 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool) -> 
     qualities.sort_unstable();
     qualities.dedup();
 
+    let mut sources = Vec::new();
+    let live = p.details.is_live;
+    if audio && !live {
+        if let Some(itag) = best_audio(&p) {
+            sources.push(json!({"kind": "audio", "url": core.local(&format!("/raw/{id}/{itag}"))}));
+            sources.push(json!({"kind": "audio-hls", "url": core.local(&format!("/dash/{id}/{itag}/index.m3u8"))}));
+        }
+    }
     let mut src: Vec<(&str, Value)> = Vec::new();
-    if let Some(_) = &p.hls_manifest_url {
+    if p.hls_manifest_url.is_some() {
         src.push(("hls", json!({"kind": "hls", "url": core.local(&format!("/hls/{id}/master.m3u8?q={q}"))})));
     }
     if dash::pick(&p, q).is_some() {
@@ -385,7 +727,6 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool) -> 
         "direct" => &["direct", "hls", "dash", "mp4"],
         _ => &["hls", "dash", "mp4", "direct"],
     };
-    let mut sources = Vec::new();
     for k in order {
         if let Some((_, v)) = src.iter().find(|(kk, _)| kk == k) {
             sources.push(v.clone());
@@ -394,13 +735,26 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool) -> 
     if sources.is_empty() {
         bail!("Không tìm thấy luồng H.264 mà iPad phát được cho video này");
     }
-    let has_aac = p.audio_streams.iter().any(|a| a.codec == AudioCodec::Mp4a);
     Ok(json!({
         "sources": sources,
         "qualities": qualities,
         "duration": p.details.duration,
-        "live": p.details.is_live,
+        "live": live,
         "client": format!("{:?}", p.client_type),
-        "aac": has_aac,
+        "subtitles": p.subtitles.iter().map(|s| json!({"lang": s.lang, "name": s.lang_name, "auto": s.auto_generated})).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interleave_dedupes() {
+        let a = vec![json!({"id":"a"}), json!({"id":"b"})];
+        let b = vec![json!({"id":"b"}), json!({"id":"c"}), json!({"id":"d"})];
+        let ex: HashSet<String> = ["d".to_string()].into_iter().collect();
+        let out = interleave(vec![a, b], &ex, 10);
+        let ids: Vec<&str> = out.iter().map(|v| v["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+    }
 }

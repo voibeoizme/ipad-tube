@@ -10,25 +10,30 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         Core.shared.start()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
-        Theme.applyAppearance()
+        let w = UIWindow(frame: UIScreen.main.bounds)
+        window = w
+        rebuild(selectedTab: 0)
+        w.makeKeyAndVisible()
+        return true
+    }
 
+    static var shared: AppDelegate { return UIApplication.shared.delegate as! AppDelegate }
+
+    /// Dựng lại toàn bộ giao diện (sau khi đổi sáng/tối hoặc màu nhấn).
+    func rebuild(selectedTab: Int) {
+        Theme.applyAppearance()
         let tabs = UITabBarController()
         tabs.viewControllers = [
             nav(HomeController(), title: "Trang chủ", icon: Icons.home()),
+            nav(ShortsController(), title: "Shorts", icon: Icons.shorts()),
             nav(SearchController(), title: "Tìm kiếm", icon: Icons.search()),
             nav(SubscriptionsController(), title: "Kênh", icon: Icons.people()),
             nav(LibraryController(), title: "Thư viện", icon: Icons.library()),
         ]
-        tabs.tabBar.barStyle = .black
-        tabs.tabBar.tintColor = Theme.accent
-
-        let w = UIWindow(frame: UIScreen.main.bounds)
-        w.backgroundColor = Theme.bg
-        w.tintColor = Theme.accent
-        w.rootViewController = tabs
-        w.makeKeyAndVisible()
-        window = w
-        return true
+        tabs.selectedIndex = selectedTab
+        window?.backgroundColor = Theme.bg
+        window?.tintColor = Theme.accent
+        window?.rootViewController = tabs
     }
 
     private func nav(_ vc: UIViewController, title: String, icon: UIImage) -> UINavigationController {
@@ -54,29 +59,6 @@ extension Notification.Name {
 }
 
 final class DarkNav: UINavigationController {
-    override var preferredStatusBarStyle: UIStatusBarStyle { return .lightContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle { return Theme.dark ? .lightContent : .default }
 }
 
-enum Theme {
-    static let bg = UIColor(white: 0.06, alpha: 1)
-    static let card = UIColor(white: 0.13, alpha: 1)
-    static let line = UIColor(white: 0.2, alpha: 1)
-    static let text = UIColor(white: 0.95, alpha: 1)
-    static let sub = UIColor(white: 0.62, alpha: 1)
-    static let accent = UIColor(red: 1.0, green: 0.36, blue: 0.29, alpha: 1)
-
-    static func applyAppearance() {
-        let nb = UINavigationBar.appearance()
-        nb.barStyle = .black
-        nb.isTranslucent = false
-        nb.barTintColor = UIColor(white: 0.09, alpha: 1)
-        nb.tintColor = accent
-        nb.titleTextAttributes = [.foregroundColor: text]
-        nb.largeTitleTextAttributes = [.foregroundColor: text]
-        UITabBar.appearance().barTintColor = UIColor(white: 0.09, alpha: 1)
-        UITableView.appearance().backgroundColor = bg
-        UITableViewCell.appearance().backgroundColor = card
-        UISearchBar.appearance().barStyle = .black
-        UISegmentedControl.appearance().tintColor = accent
-    }
-}

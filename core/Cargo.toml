@@ -24,6 +24,7 @@ anyhow = "1"
 urlencoding = "2"
 time = "0.3"
 url = "2"
+sha2 = "0.10"
 
 [patch.crates-io]
 # rquickjs-sys không kèm sẵn bindings cho iOS. Bản vendor thêm bindings
