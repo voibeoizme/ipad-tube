@@ -14,6 +14,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         window = w
         rebuild(selectedTab: 0)
         w.makeKeyAndVisible()
+        NotificationCenter.default.addObserver(self, selector: #selector(accountChanged), name: .accountChanged, object: nil)
+        Account.shared.check()
         return true
     }
 
@@ -34,6 +36,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         window?.backgroundColor = Theme.bg
         window?.tintColor = Theme.accent
         window?.rootViewController = tabs
+    }
+
+    /// Đăng nhập / đăng xuất: dựng lại giao diện để trang chủ có (hoặc bỏ) mục của tài khoản.
+    @objc private func accountChanged() {
+        let tab = (window?.rootViewController as? UITabBarController)?.selectedIndex ?? 0
+        rebuild(selectedTab: tab)
+        if Account.shared.signedIn, let tabs = window?.rootViewController as? UITabBarController {
+            tabs.selectedIndex = 0
+        }
     }
 
     private func nav(_ vc: UIViewController, title: String, icon: UIImage) -> UINavigationController {

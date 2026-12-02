@@ -136,13 +136,20 @@ final class Library {
     }
 
     func toggleSub(_ c: Channel) {
+        let on: Bool
         if let i = d.subs.firstIndex(of: c) {
             d.subs.remove(at: i)
+            on = false
         } else {
             d.subs.append(c)
             sortSubs()
+            on = true
         }
         save()
+        // Đã đăng nhập: đăng ký / huỷ đăng ký trên tài khoản YouTube luôn
+        if Account.shared.signedIn {
+            Core.shared.call("subscribe", ["id": c.id, "on": on]) { _ in }
+        }
     }
 
     /// Thêm nhiều kênh (khi nhập từ tệp). Trả về số kênh mới.

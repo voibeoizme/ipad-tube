@@ -11,7 +11,9 @@ final class Core {
     private let queue = DispatchQueue(label: "tube.core", qos: .userInitiated, attributes: .concurrent)
 
     func start() {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        // Application Support (không phải Caches): iOS có thể xoá Caches khi thiếu chỗ,
+        // làm mất phiên đăng nhập Google.
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("tubecore", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
         port = dir.path.withCString { tube_init($0) }

@@ -8,6 +8,8 @@ struct Video: Codable, Equatable {
     var avatar: String?
     var duration: Double?
     var views: Double?
+    /// Lượt xem dạng chữ (dữ liệu tài khoản: "1,2 Tr lượt xem")
+    var viewsText: String?
     var date: Double?
     var dateText: String?
     var live: Bool
@@ -39,6 +41,7 @@ struct Video: Codable, Equatable {
         avatar = d["avatar"] as? String
         duration = (d["duration"] as? NSNumber)?.doubleValue
         views = (d["views"] as? NSNumber)?.doubleValue
+        viewsText = d["viewsText"] as? String
         date = (d["date"] as? NSNumber)?.doubleValue
         dateText = d["dateText"] as? String
         live = d["live"] as? Bool ?? false
@@ -46,6 +49,7 @@ struct Video: Codable, Equatable {
         kind = d["type"] as? String
         count = (d["count"] as? NSNumber)?.doubleValue
         thumb = d["thumb"] as? String
+        if count == nil, let t = d["countText"] as? String, let n = Double(t.filter { $0.isNumber }.prefix(6)) { count = n }
         subscribers = (d["subscribers"] as? NSNumber)?.doubleValue
     }
 
@@ -64,7 +68,7 @@ struct Video: Codable, Equatable {
             return "Playlist" + (count.map { " · \(Int($0)) video" } ?? "")
         }
         var parts: [String] = []
-        if let v = views { parts.append(Fmt.views(v)) }
+        if let v = views { parts.append(Fmt.views(v)) } else if let v = viewsText, !v.isEmpty { parts.append(v) }
         if live {
             parts.append("Đang trực tiếp")
         } else if let d = date {

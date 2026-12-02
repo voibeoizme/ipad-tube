@@ -4,11 +4,11 @@ import UIKit
 
 final class HomeController: VideoGridController {
     private enum Source {
-        case forYou, recent, subs
+        case account, forYou, recent, subs
         case search(q: String, filter: [String: Any])
     }
 
-    private let sources: [(String, Source)] = [
+    private let sources: [(String, Source)] = (Account.shared.signedIn ? [("Đề xuất (tài khoản)", Source.account)] : []) + [
         ("Dành cho bạn", .forYou),
         ("Mới tải lên", .recent),
         ("Kênh theo dõi", .subs),
@@ -70,6 +70,9 @@ final class HomeController: VideoGridController {
             }
         }
         switch sources[chips.selected].1 {
+        case .account:
+            showLoading()
+            Core.shared.call("my_feed", ["which": "home"]) { done($0, "YouTube chưa có đề xuất. Kéo xuống để thử lại.") }
         case .forYou:
             if lib.subs.isEmpty && lib.history.isEmpty && lib.searches.isEmpty {
                 show([], pager: nil)
@@ -574,6 +577,8 @@ final class LibraryController: VideoGridController {
         seg.frame.size.width = 240
         navigationItem.titleView = seg
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Cài đặt", style: .plain, target: self, action: #selector(openSettings))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: Account.shared.signedIn ? "Tài khoản" : "Đăng nhập",
+                                                           style: .plain, target: self, action: #selector(openAccount))
         NotificationCenter.default.addObserver(self, selector: #selector(reloadLocal), name: .libraryChanged, object: nil)
     }
 
@@ -606,4 +611,6 @@ final class LibraryController: VideoGridController {
     @objc private func openSettings() {
         navigationController?.pushViewController(SettingsController(style: .grouped), animated: true)
     }
+
+    @objc private func openAccount() { Account.open(from: navigationController) }
 }

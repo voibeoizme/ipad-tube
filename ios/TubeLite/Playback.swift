@@ -21,6 +21,9 @@ final class StreamLoader {
     private var timer: Timer?
     private var args: [String: Any] = [:]
     private(set) var currentKind = ""
+    /// Số lần nạp lại cùng nguồn (khi đứng hình / lỗi giữa chừng)
+    private var reloads = 0
+    private var lastReload = Date.distantPast
 
     init(player: AVPlayer) {
         self.player = player
@@ -30,6 +33,7 @@ final class StreamLoader {
 
     func load(id: String, quality: Int, audio: Bool) {
         refreshed = false
+        reloads = 0
         args = ["id": id, "q": quality, "mode": Library.shared.mode, "audio": audio]
         request(refresh: false)
     }
@@ -40,7 +44,7 @@ final class StreamLoader {
         statusObs = nil
     }
 
-    private func request(refresh: Bool) {
+    private func request(refresh: Bool, keepIndex: Int = 0) {
         token += 1
         let t = token
         onStatus?("Đang lấy luồng video…")
@@ -53,7 +57,7 @@ final class StreamLoader {
                 let d = v as? [String: Any] ?? [:]
                 self.onInfo?(d)
                 self.sources = d["sources"] as? [[String: Any]] ?? []
-                self.index = 0
+                self.index = keepIndex < self.sources.count ? keepIndex : 0
                 self.tryCurrent()
             case .failure(let e):
                 self.onFail?(e.message)
@@ -61,7 +65,29 @@ final class StreamLoader {
         }
     }
 
-    /// Nguồn hiện tại hỏng giữa chừng: chuyển sang nguồn khác.
+    /// Đang phát thì đứng hình hoặc lỗi giữa chừng: nạp lại chính nguồn đó (vị trí xem
+    /// do màn hình xem giữ). Lỗi lặp lại liên tục mới đổi sang nguồn khác.
+    func recover() {
+        guard !sources.isEmpty else { request(refresh: true); return }
+        // đã phát ổn một lúc thì đếm lại từ đầu
+        if Date().timeIntervalSince(lastReload) > 120 { reloads = 0 }
+        lastReload = Date()
+        reloads += 1
+        NSLog("tube: nạp lại nguồn %@ (lần %d)", currentKind, reloads)
+        switch reloads {
+        case 1, 2:
+            tryCurrent()
+        case 3:
+            // link có thể đã hết hạn: lấy thông tin luồng mới, giữ cách phát
+            let keep = index
+            request(refresh: true, keepIndex: keep)
+        default:
+            reloads = 0
+            next()
+        }
+    }
+
+    /// Nguồn hiện tại hỏng: chuyển sang nguồn khác.
     func next() {
         index += 1
         tryCurrent()
@@ -74,7 +100,7 @@ final class StreamLoader {
                 refreshed = true // link có thể hết hạn: lấy lại một lần
                 request(refresh: true)
             } else {
-                onFail?("Không phát được video này.\nThử đổi “Cách phát” trong Thư viện › Cài đặt.")
+                onFail?("Không phát được video này.\nKiểm tra mạng rồi bấm Thử lại. Nếu vẫn lỗi, thử đổi “Cách phát” trong Thư viện › Cài đặt hoặc đăng nhập tài khoản Google.")
             }
             return
         }
@@ -85,7 +111,12 @@ final class StreamLoader {
         onStatus?("Đang mở video…")
         let t = token
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 20
+        // bộ đệm vừa phải: iPad Air 1 chỉ có 1 GB RAM
+        item.preferredForwardBufferDuration = 30
+        // giới hạn tốc độ bit theo chất lượng đã chọn để AVPlayer không tự nhảy lên bản nặng hơn
+        if let q = args["q"] as? Int, q > 0 {
+            item.preferredPeakBitRate = Double(q <= 360 ? 1_200_000 : q <= 480 ? 2_500_000 : q <= 720 ? 6_500_000 : 10_000_000)
+        }
         statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             DispatchQueue.main.async {
                 guard let self = self, t == self.token, it === self.player.currentItem else { return }

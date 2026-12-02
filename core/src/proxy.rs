@@ -13,7 +13,7 @@
 
 use crate::{api, dash, services, Core};
 use anyhow::{anyhow, bail, Result};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -124,6 +124,146 @@ fn valid_id(id: &str) -> std::result::Result<(), Err> {
     }
 }
 
+
+// ---------- Tải bền bỉ (giống proxy của Stream Tube) ----------
+//
+// YouTube từ chối yêu cầu "Range" mở (bytes=a-), bóp băng thông khi tải một lần
+// quá lớn, và có lúc cắt kết nối giữa chừng. Trước đây proxy chuyển thẳng một
+// phản hồi dài cho AVPlayer, nên sau một lúc video đứng hình rồi báo lỗi. Giờ mỗi
+// lần chỉ tải một khoảng nhỏ có giới hạn, thử lại khi lỗi, và lấy link mới khi
+// link cũ hết hạn (403).
+
+const FIRST_CHUNK: u64 = 1 << 20; // đoạn đầu nhỏ: mở video và tua nhanh
+const CHUNK: u64 = 4 << 20;
+/// Link vừa lấy của client TV có thể bị từ chối (403) trong vài giây đầu.
+const FRESH_URL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+enum FetchErr {
+    Status(u16),
+    Other(anyhow::Error),
+}
+
+impl From<reqwest::Error> for FetchErr {
+    fn from(e: reqwest::Error) -> Self {
+        FetchErr::Other(e.into())
+    }
+}
+
+/// Một yêu cầu GET đọc hết nội dung. `expect`: số byte phải nhận đủ.
+async fn get_bytes(core: &Core, url: &str, ua: Option<&str>, range: Option<(u64, u64)>, expect: Option<u64>) -> std::result::Result<Bytes, FetchErr> {
+    let mut rq = core.http.get(url).timeout(std::time::Duration::from_secs(60));
+    if let Some(ua) = ua {
+        rq = rq.header(header::USER_AGENT, ua);
+    }
+    if let Some((a, b)) = range {
+        rq = rq.header(header::RANGE, format!("bytes={a}-{b}"));
+    }
+    let resp = rq.send().await?;
+    let st = resp.status().as_u16();
+    if st >= 400 {
+        return std::result::Result::Err(FetchErr::Status(st));
+    }
+    let body = resp.bytes().await?;
+    if let Some(n) = expect {
+        if (body.len() as u64) < n {
+            return std::result::Result::Err(FetchErr::Other(anyhow!("thiếu dữ liệu: {} / {n} byte", body.len())));
+        }
+    }
+    Ok(body)
+}
+
+async fn backoff(attempt: u32) {
+    tokio::time::sleep(std::time::Duration::from_millis(300 * (attempt as u64 + 1))).await;
+}
+
+/// Tải byte [a, b] của luồng `itag`: thử lại khi lỗi mạng, lấy link mới khi 403.
+pub async fn itag_range(core: &Arc<Core>, id: &str, itag: u32, a: u64, b: u64) -> Result<Bytes> {
+    let mut refreshed = false;
+    let mut last = anyhow!("không tải được dữ liệu video");
+    for attempt in 0..7u32 {
+        let p = api::player(core, id, false).await?;
+        let (url, _, _) = stream_url(&p, itag).ok_or_else(|| anyhow!("không có itag {itag}"))?;
+        match get_bytes(core, &with_range(&url, a, b), Some(&ua(core, &p)), None, Some(b - a + 1)).await {
+            Ok(x) => return Ok(x),
+            std::result::Result::Err(FetchErr::Status(st)) => {
+                last = anyhow!("YouTube trả về {st}");
+                if st == 403 && api::player_age(core, id).await < FRESH_URL_WAIT {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                } else if (st == 403 || st == 410) && !refreshed {
+                    refreshed = true;
+                    eprintln!("[proxy] link {id}/{itag} hết hạn, lấy link mới");
+                    api::player(core, id, true).await?;
+                } else {
+                    backoff(attempt).await;
+                }
+            }
+            std::result::Result::Err(FetchErr::Other(e)) => {
+                eprintln!("[proxy] {id}/{itag} {a}-{b}: {e:#}, thử lại");
+                last = e;
+                backoff(attempt).await;
+            }
+        }
+    }
+    std::result::Result::Err(last)
+}
+
+/// Tải nguyên một URL (đoạn HLS, playlist), thử lại vài lần.
+async fn url_bytes(core: &Core, url: &str, ua: Option<&str>, range: Option<(u64, u64)>) -> std::result::Result<Bytes, FetchErr> {
+    let mut last = FetchErr::Other(anyhow!("không tải được"));
+    for attempt in 0..5u32 {
+        match get_bytes(core, url, ua, range, range.map(|(a, b)| b - a + 1)).await {
+            Ok(x) => return Ok(x),
+            std::result::Result::Err(FetchErr::Status(st)) if st == 404 || st == 410 => return std::result::Result::Err(FetchErr::Status(st)),
+            std::result::Result::Err(FetchErr::Status(st)) if st == 403 && attempt >= 2 => return std::result::Result::Err(FetchErr::Status(st)),
+            std::result::Result::Err(e) => {
+                if let FetchErr::Other(ref x) = e {
+                    eprintln!("[proxy] {}: {x:#}, thử lại", &url[..url.len().min(60)]);
+                }
+                last = e;
+                backoff(attempt).await;
+            }
+        }
+    }
+    std::result::Result::Err(last)
+}
+
+fn fetch_err(e: FetchErr) -> Err {
+    match e {
+        FetchErr::Status(st) => Err(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY), format!("YouTube trả về {st}")),
+        FetchErr::Other(e) => e.into(),
+    }
+}
+
+/// Danh sách phát HLS: lấy từ bộ nhớ nếu đã có (VOD không đổi), không thì tải.
+async fn playlist_text(core: &Core, url: &str, ua: Option<&str>) -> std::result::Result<Arc<str>, FetchErr> {
+    if let Some((_, t)) = core.playlists.lock().unwrap().iter().find(|(k, _)| k == url) {
+        return Ok(t.clone());
+    }
+    let b = url_bytes(core, url, ua, None).await?;
+    let text: Arc<str> = String::from_utf8_lossy(&b).into_owned().into();
+    let vod = text.contains("#EXT-X-ENDLIST") || text.contains("#EXT-X-STREAM-INF");
+    if vod && text.starts_with("#EXTM3U") && text.len() < 4 << 20 {
+        let mut c = core.playlists.lock().unwrap();
+        let mut bytes: usize = text.len() + c.iter().map(|(_, t)| t.len()).sum::<usize>();
+        while c.len() >= 16 || bytes > 8 << 20 {
+            let Some((_, old)) = c.pop_front() else { break };
+            bytes -= old.len();
+        }
+        c.push_back((url.to_string(), text.clone()));
+    }
+    Ok(text)
+}
+
+/// "bytes=a-b" | "bytes=a-" -> (a, b?)
+fn parse_range(h: &HeaderMap) -> Option<(u64, Option<u64>)> {
+    let v = h.get(header::RANGE)?.to_str().ok()?;
+    let r = v.trim().strip_prefix("bytes=")?;
+    let (a, b) = r.split(',').next()?.split_once('-')?;
+    let a: u64 = a.trim().parse().ok()?;
+    let b = b.trim();
+    Some((a, if b.is_empty() { None } else { Some(b.parse().ok()?) }))
+}
+
 // ---------- Ảnh ----------
 
 #[derive(Deserialize)]
@@ -230,6 +370,19 @@ pub fn rewrite_master(text: &str, base: &Url, id: &str, q: u32) -> String {
             keep.push(min);
         }
     }
+    // Cùng độ phân giải (và cùng nhóm tiếng): chỉ giữ bản ít khung hình nhất.
+    // iPad Air 1 giải mã 60 fps rất nặng, dễ nóng máy rồi giật, đen hình.
+    let fps = |v: &(u32, bool, String, String)| attr(&v.2, "FRAME-RATE").and_then(|f| f.parse::<f64>().ok()).unwrap_or(30.0);
+    let group = |v: &(u32, bool, String, String)| attr(&v.2, "AUDIO").unwrap_or("").to_string();
+    let mut best: Vec<&(u32, bool, String, String)> = Vec::new();
+    for v in keep {
+        match best.iter_mut().find(|b| b.0 == v.0 && group(b) == group(v)) {
+            Some(b) if fps(v) < fps(b) => *b = v,
+            Some(_) => {}
+            None => best.push(v),
+        }
+    }
+    let mut keep = best;
     keep.sort_by_key(|v| std::cmp::Reverse(v.0));
     let mut out = header.join("\n");
     for v in keep {
@@ -271,14 +424,23 @@ struct QQ {
 
 async fn hls_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ>) -> R {
     valid_id(&id)?;
-    let p = api::player(&core, &id, false).await?;
-    let src = p.hls_manifest_url.clone().ok_or_else(|| anyhow!("video không có HLS"))?;
-    let resp = fetch(&core, &src, Some(&ua(&core, &p)), None).await?;
-    if !resp.status().is_success() {
-        return Ok(pass(resp, None, "no-cache"));
+    let mut text = None;
+    let mut src = String::new();
+    for attempt in 0..2 {
+        let p = api::player(&core, &id, attempt > 0).await?;
+        src = p.hls_manifest_url.clone().ok_or_else(|| anyhow!("video không có HLS"))?;
+        match playlist_text(&core, &src, Some(&ua(&core, &p))).await {
+            Ok(t) => {
+                text = Some(t);
+                break;
+            }
+            std::result::Result::Err(e) if attempt > 0 => return std::result::Result::Err(fetch_err(e)),
+            std::result::Result::Err(_) => continue,
+        }
     }
+    let text = text.ok_or_else(|| anyhow!("không tải được HLS"))?;
+    let p = api::player(&core, &id, false).await?;
     let base = Url::parse(&src).map_err(|e| anyhow!(e))?;
-    let text = resp.text().await.map_err(|e| anyhow!(e))?;
     let master = rewrite_master(&text, &base, &id, qq.q.unwrap_or(720));
     Ok(m3u8(attach_subs(&master, &subtitle_media(&id, &p))))
 }
@@ -287,11 +449,7 @@ async fn hls_media(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>) 
     valid_id(&id)?;
     let u = parse_allowed(&q.u)?;
     let p = api::player(&core, &id, false).await?;
-    let resp = fetch(&core, u.as_str(), Some(&ua(&core, &p)), None).await?;
-    if !resp.status().is_success() {
-        return Ok(pass(resp, None, "no-cache"));
-    }
-    let text = resp.text().await.map_err(|e| anyhow!(e))?;
+    let text = playlist_text(&core, u.as_str(), Some(&ua(&core, &p))).await.map_err(fetch_err)?;
     Ok(m3u8(rewrite_media(&text, &u, &id)))
 }
 
@@ -299,8 +457,23 @@ async fn hls_seg(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>, h:
     valid_id(&id)?;
     let u = parse_allowed(&q.u)?;
     let p = api::player(&core, &id, false).await?;
-    let resp = fetch(&core, u.as_str(), Some(&ua(&core, &p)), h.get(header::RANGE)).await?;
-    Ok(pass(resp, None, "no-cache"))
+    let range = parse_range(&h).and_then(|(a, b)| Some((a, b?)));
+    // Đoạn HLS chỉ vài giây (1–3 MB): tải trọn rồi mới gửi, lỗi thì thử lại.
+    let body = url_bytes(&core, u.as_str(), Some(&ua(&core, &p)), range).await.map_err(fetch_err)?;
+    let ctype = if body.first() == Some(&0x47) { "video/mp2t" } else { "video/mp4" };
+    Ok(bytes_response(body, ctype, "max-age=3600"))
+}
+
+fn bytes_response(body: Bytes, ctype: &str, cache: &str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, ctype.to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
+            (header::CONTENT_LENGTH, body.len().to_string()),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 // ---------- DASH -> HLS ----------
@@ -333,11 +506,8 @@ async fn get_index(core: &Arc<Core>, id: &str, itag: u32) -> Result<Arc<dash::In
     let p = api::player(core, id, false).await?;
     let (url, init, index) = stream_url(&p, itag).ok_or_else(|| anyhow!("không có itag {itag}"))?;
     let (Some(init), Some(index)) = (init, index) else { bail!("luồng không có sidx") };
-    let resp = fetch(core, &with_range(&url, index.0, index.1), Some(&ua(core, &p)), None).await?;
-    if !resp.status().is_success() {
-        bail!("YouTube trả về {}", resp.status());
-    }
-    let buf = resp.bytes().await?;
+    let _ = url;
+    let buf = itag_range(core, id, itag, index.0, index.1).await?;
     let segs = dash::parse_sidx(&buf, index.0)?;
     let idx = Arc::new(dash::Index { init, segs });
     let mut map = core.dash_index.lock().await;
@@ -359,36 +529,94 @@ async fn dash_seg(State(core): S, Path((id, itag, range)): Path<(String, u32, St
     let (a, b) = range
         .split_once('-')
         .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-        .filter(|(a, b)| b >= a)
+        .filter(|(a, b)| b >= a && b - a < 64 << 20)
         .ok_or_else(|| Err(StatusCode::BAD_REQUEST, "khoảng byte hỏng".into()))?;
-    let ctype = "video/mp4";
-    for attempt in 0..2 {
-        let p = api::player(&core, &id, attempt > 0).await?;
-        let (url, _, _) = stream_url(&p, itag).ok_or_else(|| anyhow!("không có itag {itag}"))?;
-        let resp = fetch(&core, &with_range(&url, a, b), Some(&ua(&core, &p)), None).await?;
-        if resp.status().as_u16() == 403 && attempt == 0 {
-            continue; // link hết hạn: lấy lại thông tin luồng rồi thử lần nữa
-        }
-        return Ok(pass(resp, Some(ctype), "max-age=3600"));
-    }
-    Ok(StatusCode::BAD_GATEWAY.into_response())
+    let body = itag_range(&core, &id, itag, a, b).await?;
+    Ok(bytes_response(body, "video/mp4", "max-age=3600"))
 }
 
 // ---------- MP4 liền ----------
 
+/// Tổng số byte của luồng: từ thông tin luồng, không có thì hỏi YouTube 1 byte.
+async fn stream_len(core: &Arc<Core>, id: &str, itag: u32) -> Result<u64> {
+    let p = api::player(core, id, false).await?;
+    let size = p
+        .video_streams
+        .iter()
+        .chain(p.video_only_streams.iter())
+        .find(|v| v.itag == itag)
+        .and_then(|v| v.size)
+        .or_else(|| p.audio_streams.iter().find(|a| a.itag == itag).map(|a| a.size));
+    if let Some(n) = size.filter(|n| *n > 0) {
+        return Ok(n);
+    }
+    let (url, _, _) = stream_url(&p, itag).ok_or_else(|| anyhow!("không có itag {itag}"))?;
+    let resp = core.http.get(&url).header(header::USER_AGENT, ua(core, &p)).header(header::RANGE, "bytes=0-0").send().await?;
+    resp.headers()
+        .get(header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next()?.trim().parse().ok())
+        .ok_or_else(|| anyhow!("không biết kích thước luồng"))
+}
+
+/// MP4/M4A liền. AVPlayer hay xin cả tệp (bytes=0-); proxy trả đúng khoảng đó
+/// nhưng tải từ YouTube từng đoạn nhỏ, mỗi đoạn tự thử lại.
 async fn raw(State(core): S, Path((id, itag)): Path<(String, u32)>, h: HeaderMap) -> R {
     valid_id(&id)?;
-    for attempt in 0..2 {
-        let p = api::player(&core, &id, attempt > 0).await?;
-        let (url, _, _) = stream_url(&p, itag).ok_or_else(|| anyhow!("không có itag {itag}"))?;
-        let resp = fetch(&core, &url, Some(&ua(&core, &p)), h.get(header::RANGE)).await?;
-        if resp.status().as_u16() == 403 && attempt == 0 {
-            continue;
-        }
-        let is_audio = p.audio_streams.iter().any(|a| a.itag == itag);
-        return Ok(pass(resp, Some(if is_audio { "audio/mp4" } else { "video/mp4" }), "no-cache"));
+    let total = stream_len(&core, &id, itag).await?;
+    let p = api::player(&core, &id, false).await?;
+    let ctype = if p.audio_streams.iter().any(|a| a.itag == itag) { "audio/mp4" } else { "video/mp4" };
+    let range = parse_range(&h);
+    let (start, end) = match range {
+        Some((a, b)) => (a, b.unwrap_or(total - 1).min(total - 1)),
+        None => (0, total - 1),
+    };
+    if start >= total || end < start {
+        return Ok(Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response()));
     }
-    Ok(StatusCode::BAD_GATEWAY.into_response())
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(2);
+    let core2 = core.clone();
+    tokio::spawn(async move {
+        let mut pos = start;
+        let mut size = FIRST_CHUNK;
+        while pos <= end {
+            let stop = pos.saturating_add(size - 1).min(end);
+            size = CHUNK;
+            let res = itag_range(&core2, &id, itag, pos, stop).await;
+            let msg = match res {
+                Ok(b) => {
+                    let b = b.slice(..((stop - pos + 1) as usize).min(b.len()));
+                    pos += b.len() as u64;
+                    Ok(b)
+                }
+                std::result::Result::Err(e) => {
+                    eprintln!("[proxy] raw {id}/{itag} dừng ở {pos}: {e:#}");
+                    std::result::Result::Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+                }
+            };
+            let fail = msg.is_err();
+            // AVPlayer đóng kết nối (tua, đổi chất lượng): dừng tải
+            if tx.send(msg).await.is_err() || fail {
+                break;
+            }
+        }
+    });
+    let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|x| (x, rx)) });
+    let mut b = Response::builder()
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, (end - start + 1).to_string())
+        .header(header::CACHE_CONTROL, "no-cache");
+    b = if range.is_some() {
+        b.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+    } else {
+        b.status(StatusCode::OK)
+    };
+    Ok(b.body(Body::from_stream(stream)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
 // ---------- DeArrow ----------
@@ -523,6 +751,16 @@ https://manifest.googlevideo.com/a/240/index.m3u8\n\
         let i240 = out.find("426x240").unwrap();
         assert!(i720 < i240, "chất lượng cao nhất phải đứng đầu");
         assert!(out.contains("/hlsm/abcdefghijk?u=https%3A%2F%2Fmanifest.googlevideo.com%2Fb%2F720%2Findex.m3u8"));
+    }
+
+    #[test]
+    fn master_prefers_30fps() {
+        let txt = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,CODECS=\"avc1.4d4020,mp4a.40.2\",RESOLUTION=1280x720,FRAME-RATE=60\n/v60.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,CODECS=\"avc1.4d401f,mp4a.40.2\",RESOLUTION=1280x720,FRAME-RATE=30\n/v30.m3u8\n";
+        let base = Url::parse("https://manifest.googlevideo.com/x").unwrap();
+        let out = rewrite_master(txt, &base, "abcdefghijk", 720);
+        assert!(out.contains("v30") && !out.contains("v60"));
     }
 
     #[test]

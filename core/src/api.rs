@@ -1,6 +1,6 @@
 //! Các hàm mà giao diện Swift gọi qua `tube_call(method, args_json)`.
 
-use crate::{dash, services, subs_io, Core};
+use crate::{account, dash, services, subs_io, Core};
 use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
 use rustypipe::model::paginator::Paginator;
@@ -21,6 +21,8 @@ pub enum Pager {
     Videos(Paginator<VideoItem>),
     Items(Paginator<YouTubeItem>),
     Comments(Paginator<Comment>),
+    /// Mã "trang tiếp" của API client TV (dữ liệu tài khoản).
+    Tv(String),
 }
 
 impl Pager {
@@ -29,6 +31,7 @@ impl Pager {
             Pager::Videos(p) => p.is_exhausted(),
             Pager::Items(p) => p.is_exhausted(),
             Pager::Comments(p) => p.is_exhausted(),
+            Pager::Tv(t) => t.is_empty(),
         }
     }
 }
@@ -104,6 +107,16 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
             let (text, ext) = subs_io::export(&subs, arg_str(a, "format"))?;
             Ok(json!({"text": text, "ext": ext}))
         }
+        "auth_status" => account::status(core).await,
+        "auth_start" => account::start(core).await,
+        "auth_poll" => account::poll(core).await,
+        "auth_logout" => account::logout(core).await,
+        "my_feed" => account::feed(core, arg_str(a, "which")).await,
+        "my_channels" => account::channels(core).await,
+        "my_playlists" => account::playlists(core).await,
+        "my_playlist" => account::playlist(core, arg_str(a, "id")).await,
+        "like" => account::like(core, arg_str(a, "id"), arg_str(a, "kind")).await,
+        "subscribe" => account::subscribe(core, arg_str(a, "id"), a["on"].as_bool().unwrap_or(true)).await,
         "drop_pager" => {
             if let Some(id) = a["pager"].as_u64() {
                 core.pagers.lock().unwrap().remove(&id);
@@ -244,6 +257,10 @@ async fn more(core: &Arc<Core>, id: u64) -> Result<Value> {
             Some(n) => (n.items.iter().map(|c| comment_json(core, c)).collect(), Some(Pager::Comments(n))),
             None => (vec![], None),
         },
+        Pager::Tv(t) => {
+            let (items, next) = crate::account::more(core, &t).await?;
+            (items, next.filter(|n| *n != t).map(Pager::Tv))
+        }
     };
     let mut map = core.pagers.lock().unwrap();
     let keep = matches!(&next, Some(n) if !n.exhausted()) && !items.is_empty();
@@ -636,21 +653,56 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
 /// Lấy (và giữ tạm) thông tin luồng phát của video.
 pub async fn player(core: &Arc<Core>, id: &str, refresh: bool) -> Result<Arc<VideoPlayer>> {
     let now = time::OffsetDateTime::now_utc();
-    if !refresh {
-        if let Some(p) = core.players.lock().await.get(id) {
-            if p.valid_until > now + time::Duration::minutes(10) {
-                return Ok(p.clone());
-            }
+    if let Some((p, at)) = core.players.lock().await.get(id) {
+        // Vừa lấy lại cách đây vài giây (một yêu cầu khác đã làm mới): dùng luôn.
+        let fresh = at.elapsed() < std::time::Duration::from_secs(20);
+        if (!refresh || fresh) && p.valid_until > now + time::Duration::minutes(10) {
+            return Ok(p.clone());
         }
     }
-    let p = Arc::new(core.rp.query().player(id).await?);
-    let mut map = core.players.lock().await;
-    map.retain(|_, v| v.valid_until > now);
-    map.insert(id.to_string(), p.clone());
-    if refresh {
-        core.dash_index.lock().await.retain(|k, _| !k.starts_with(id));
+    // Chỉ một yêu cầu lấy thông tin luồng cho mỗi video cùng lúc.
+    let lock = {
+        let mut m = core.player_locks.lock().unwrap();
+        m.entry(id.to_string()).or_default().clone()
+    };
+    let _g = lock.lock().await;
+    if let Some((p, at)) = core.players.lock().await.get(id) {
+        if at.elapsed() < std::time::Duration::from_secs(20) && p.valid_until > now + time::Duration::minutes(10) {
+            return Ok(p.clone());
+        }
     }
+    let p = Arc::new(fetch_player(core, id).await?);
+    let mut map = core.players.lock().await;
+    map.retain(|_, v| v.0.valid_until > now);
+    map.insert(id.to_string(), (p.clone(), std::time::Instant::now()));
+    drop(map);
+    core.dash_index.lock().await.retain(|k, _| !k.starts_with(id));
     Ok(p)
+}
+
+/// Giống Stream Tube: client ẩn danh (iOS, có HLS sẵn) trước. Nếu bị chặn và đã đăng
+/// nhập thì dùng client TV bằng tài khoản; cuối cùng là thứ tự mặc định của rustypipe
+/// (tự thử lại bằng tài khoản khi YouTube đòi đăng nhập).
+async fn fetch_player(core: &Arc<Core>, id: &str) -> Result<VideoPlayer> {
+    use rustypipe::client::ClientType;
+    let q = core.rp.query();
+    let first = match q.player_from_clients(id, &[ClientType::Ios]).await {
+        Ok(p) => return Ok(p),
+        Err(e) => e,
+    };
+    eprintln!("[tubecore] client iOS lỗi: {first}");
+    if account::signed_in(core) {
+        match q.clone().authenticated().player_from_clients(id, &[ClientType::Tv]).await {
+            Ok(p) => return Ok(p),
+            Err(e) => eprintln!("[tubecore] client TV (tài khoản) lỗi: {e}"),
+        }
+    }
+    Ok(q.player(id).await?)
+}
+
+/// Thông tin luồng vừa lấy chưa lâu (link mới của client TV có thể bị từ chối vài giây đầu).
+pub async fn player_age(core: &Core, id: &str) -> std::time::Duration {
+    core.players.lock().await.get(id).map(|(_, at)| at.elapsed()).unwrap_or_default()
 }
 
 /// Độ phân giải tính theo cạnh ngắn (video dọc 720x1280 vẫn tính là 720p).

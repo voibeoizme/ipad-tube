@@ -34,6 +34,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private let actionsScroll = UIScrollView()
     private let actions = UIStackView()
     private let laterButton = UIButton(type: .system)
+    private let likeButton = UIButton(type: .system)
+    private var liked = false
     private let qualityButton = UIButton(type: .system)
     private let speedButton = UIButton(type: .system)
     private let commentsButton = UIButton(type: .system)
@@ -58,6 +60,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private var votes: [String: Any]?
     private var rateObs: NSKeyValueObservation?
     private var timeObs: Any?
+    private var stallTimer: Timer?
+    private var stallSeconds = 0
     private var fastObs: Any?
     private var lastSave: Double = 0
     private var descExpanded = false
@@ -76,6 +80,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
     deinit {
         if let t = timeObs { player.removeTimeObserver(t) }
         if let t = fastObs { player.removeTimeObserver(t) }
+        stallTimer?.invalidate()
         loader.cancel()
         NotificationCenter.default.removeObserver(self)
     }
@@ -179,11 +184,12 @@ final class WatchController: UIViewController, UITextViewDelegate {
         actions.axis = .horizontal
         actions.spacing = 8
         actions.alignment = .center
-        for b in [laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
+        for b in [likeButton, laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
             chip(b)
             actions.addArrangedSubview(b)
         }
         laterButton.addTarget(self, action: #selector(toggleLater), for: .touchUpInside)
+        likeButton.addTarget(self, action: #selector(toggleLike), for: .touchUpInside)
         qualityButton.addTarget(self, action: #selector(chooseQuality), for: .touchUpInside)
         speedButton.addTarget(self, action: #selector(chooseSpeed), for: .touchUpInside)
         audioButton.addTarget(self, action: #selector(toggleAudio), for: .touchUpInside)
@@ -253,6 +259,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
             // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
             if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
         }
+        stallTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.watchdog() }
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(didEnd(_:)), name: .AVPlayerItemDidPlayToEndTime, object: nil)
         nc.addObserver(self, selector: #selector(failedMidway(_:)), name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
@@ -299,6 +306,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
             saveProgress(force: true)
             player.pause()
             loader.cancel()
+            stallTimer?.invalidate()
             player.replaceCurrentItem(with: nil)
         }
     }
@@ -308,6 +316,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private func load(_ v: Video, start: Double?) {
         saveProgress(force: true)
         video = v
+        liked = false
         title = v.title
         details = [:]
         related = []
@@ -441,6 +450,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
         subButton.backgroundColor = subbed ? Theme.card : Theme.accent
         subButton.setTitleColor(subbed ? Theme.text : .white, for: .normal)
         subButton.isHidden = (video.channelId ?? "").count != 24
+        likeButton.isHidden = !Account.shared.signedIn
+        likeButton.setTitle(liked ? "👍 Đã thích" : "👍 Thích", for: .normal)
         laterButton.setTitle(Library.shared.isLater(video.id) ? "✓ Xem sau" : "+ Xem sau", for: .normal)
         qualityButton.setTitle("Chất lượng: \(quality)p", for: .normal)
         qualityButton.isHidden = audioOnly
@@ -485,6 +496,21 @@ final class WatchController: UIViewController, UITextViewDelegate {
         guard let id = video.channelId else { return }
         Library.shared.toggleSub(Channel(id: id, name: video.channel ?? "Kênh", avatar: video.avatar))
         updateButtons()
+    }
+
+    /// Thích / bỏ thích trên tài khoản YouTube (cần đăng nhập).
+    @objc private func toggleLike() {
+        let kind = liked ? "removelike" : "like"
+        liked.toggle()
+        updateButtons()
+        Core.shared.call("like", ["id": video.id, "kind": kind]) { [weak self] r in
+            guard let self = self else { return }
+            if case .failure(let e) = r {
+                self.liked.toggle()
+                self.updateButtons()
+                toast(self, "Không thích được: \(e.message)")
+            }
+        }
     }
 
     @objc private func toggleLater() {
@@ -665,8 +691,29 @@ final class WatchController: UIViewController, UITextViewDelegate {
     @objc private func failedMidway(_ n: Notification) {
         guard let item = n.object as? AVPlayerItem, item === player.currentItem else { return }
         let t = player.currentTime().seconds
-        if t.isFinite { resumeAt = t }
-        loader.next()
+        if t.isFinite && t > 1 { resumeAt = t }
+        NSLog("tube: lỗi giữa chừng: %@", (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "")
+        setOverlay("Đang nối lại…")
+        loader.recover()
+    }
+
+    /// Mỗi giây: nếu video đứng chờ tải quá lâu thì nạp lại tại chỗ đang xem.
+    private func watchdog() {
+        guard let item = player.currentItem, item.status == .readyToPlay else { stallSeconds = 0; return }
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate && !item.isPlaybackLikelyToKeepUp {
+            stallSeconds += 1
+            if stallSeconds == 4 { setOverlay("Đang tải…") }
+            if stallSeconds >= 15 {
+                stallSeconds = 0
+                let t = player.currentTime().seconds
+                if t.isFinite && t > 1 { resumeAt = t }
+                setOverlay("Mạng chậm, đang nối lại…")
+                loader.recover()
+            }
+        } else {
+            if stallSeconds >= 4 { setOverlay(nil) }
+            stallSeconds = 0
+        }
     }
 
     @objc private func didEnd(_ n: Notification) {
