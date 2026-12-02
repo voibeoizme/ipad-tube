@@ -8,7 +8,13 @@ final class HomeController: VideoGridController {
         case search(q: String, filter: [String: Any])
     }
 
-    private let sources: [(String, Source)] = (Account.shared.signedIn ? [("Đề xuất (tài khoản)", Source.account)] : []) + [
+    private lazy var sources: [(String, Source)] = {
+        var list: [(String, Source)] = []
+        if Account.shared.signedIn { list.append(("Đề xuất (tài khoản)", .account)) }
+        return list + HomeController.baseSources
+    }()
+
+    private static let baseSources: [(String, Source)] = [
         ("Dành cho bạn", .forYou),
         ("Mới tải lên", .recent),
         ("Kênh theo dõi", .subs),

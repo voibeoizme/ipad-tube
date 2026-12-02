@@ -128,7 +128,7 @@ final class StreamLoader {
         sources = []
         index = 0
         currentKind = "offline"
-        onInfo?(["qualities": [], "duration": item.asset.duration.seconds])
+        onInfo?(["qualities": [Int](), "duration": item.asset.duration.seconds])
         play(item)
     }
 
