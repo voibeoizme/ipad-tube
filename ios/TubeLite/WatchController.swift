@@ -35,6 +35,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private let actions = UIStackView()
     private let laterButton = UIButton(type: .system)
     private let likeButton = UIButton(type: .system)
+    private let downloadButton = UIButton(type: .system)
+    private let chatButton = UIButton(type: .system)
     private var liked = false
     private let qualityButton = UIButton(type: .system)
     private let speedButton = UIButton(type: .system)
@@ -184,12 +186,15 @@ final class WatchController: UIViewController, UITextViewDelegate {
         actions.axis = .horizontal
         actions.spacing = 8
         actions.alignment = .center
-        for b in [likeButton, laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
+        for b in [chatButton, likeButton, downloadButton, laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
             chip(b)
             actions.addArrangedSubview(b)
         }
         laterButton.addTarget(self, action: #selector(toggleLater), for: .touchUpInside)
         likeButton.addTarget(self, action: #selector(toggleLike), for: .touchUpInside)
+        downloadButton.addTarget(self, action: #selector(download), for: .touchUpInside)
+        chatButton.addTarget(self, action: #selector(openChat), for: .touchUpInside)
+        NotificationCenter.default.addObserver(self, selector: #selector(downloadsChanged), name: .downloadsChanged, object: nil)
         qualityButton.addTarget(self, action: #selector(chooseQuality), for: .touchUpInside)
         speedButton.addTarget(self, action: #selector(chooseSpeed), for: .touchUpInside)
         audioButton.addTarget(self, action: #selector(toggleAudio), for: .touchUpInside)
@@ -451,6 +456,11 @@ final class WatchController: UIViewController, UITextViewDelegate {
         subButton.setTitleColor(subbed ? Theme.text : .white, for: .normal)
         subButton.isHidden = (video.channelId ?? "").count != 24
         likeButton.isHidden = !Account.shared.signedIn
+        chatButton.setTitle("💬 Trò chuyện trực tiếp", for: .normal)
+        chatButton.isHidden = !video.live
+        let dl = Downloads.shared
+        downloadButton.setTitle(dl.entry(video.id) != nil ? "✓ Đã tải" : dl.isActive(video.id) ? "⬇︎ Đang tải…" : "⬇︎ Tải xuống", for: .normal)
+        downloadButton.isHidden = video.live
         likeButton.setTitle(liked ? "👍 Đã thích" : "👍 Thích", for: .normal)
         laterButton.setTitle(Library.shared.isLater(video.id) ? "✓ Xem sau" : "+ Xem sau", for: .normal)
         qualityButton.setTitle("Chất lượng: \(quality)p", for: .normal)
@@ -496,6 +506,28 @@ final class WatchController: UIViewController, UITextViewDelegate {
         guard let id = video.channelId else { return }
         Library.shared.toggleSub(Channel(id: id, name: video.channel ?? "Kênh", avatar: video.avatar))
         updateButtons()
+    }
+
+    @objc private func download() {
+        if Downloads.shared.entry(video.id) != nil {
+            let a = UIAlertController(title: "Đã tải video này", message: "Video phát từ bản trên máy, không cần mạng.", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Xoá bản đã tải", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                Downloads.shared.delete(self.video.id)
+            })
+            a.addAction(UIAlertAction(title: "Đóng", style: .cancel))
+            present(a, animated: true)
+            return
+        }
+        Downloads.shared.ask(video, from: self, source: downloadButton)
+    }
+
+    @objc private func downloadsChanged() { updateButtons() }
+
+    @objc private func openChat() {
+        let n = DarkNav(rootViewController: LiveChatController(id: video.id))
+        n.modalPresentationStyle = .formSheet
+        present(n, animated: true)
     }
 
     /// Thích / bỏ thích trên tài khoản YouTube (cần đăng nhập).
@@ -565,6 +597,13 @@ final class WatchController: UIViewController, UITextViewDelegate {
             s.popoverPresentationController?.barButtonItem = sender
             self.present(s, animated: true, completion: nil)
         })
+        a.addAction(UIAlertAction(title: "Bản chép lời (.txt / .srt)", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.navigationController?.pushViewController(TranscriptController(id: self.video.id, title: self.video.title), animated: true)
+        })
+        if video.live {
+            a.addAction(UIAlertAction(title: "Trò chuyện trực tiếp", style: .default) { [weak self] _ in self?.openChat() })
+        }
         if let cid = video.channelId, !cid.isEmpty {
             a.addAction(UIAlertAction(title: "Chặn kênh \(video.channel ?? "")", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
@@ -604,6 +643,12 @@ final class WatchController: UIViewController, UITextViewDelegate {
     @objc private func retry() { startPlayback() }
 
     private func startPlayback() {
+        // Đã tải về máy: phát bản offline (không cần mạng)
+        if let e = Downloads.shared.entry(video.id),
+           let item = Downloads.shared.playerItem(e, audioOnly: audioOnly || e.videoFile == nil) {
+            loader.loadLocal(id: video.id, quality: quality, audio: audioOnly, item: item)
+            return
+        }
         loader.load(id: video.id, quality: quality, audio: audioOnly)
     }
 

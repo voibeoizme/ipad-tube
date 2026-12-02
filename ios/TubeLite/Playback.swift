@@ -109,7 +109,6 @@ final class StreamLoader {
         currentKind = src["kind"] as? String ?? ""
         NSLog("tube: thử nguồn %@ %@", currentKind, s)
         onStatus?("Đang mở video…")
-        let t = token
         let item = AVPlayerItem(url: url)
         // bộ đệm vừa phải: iPad Air 1 chỉ có 1 GB RAM
         item.preferredForwardBufferDuration = 30
@@ -117,6 +116,24 @@ final class StreamLoader {
         if let q = args["q"] as? Int, q > 0 {
             item.preferredPeakBitRate = Double(q <= 360 ? 1_200_000 : q <= 480 ? 2_500_000 : q <= 720 ? 6_500_000 : 10_000_000)
         }
+        play(item)
+    }
+
+    /// Phát bản đã tải về máy. Lỗi thì quay về phát trực tuyến.
+    func loadLocal(id: String, quality: Int, audio: Bool, item: AVPlayerItem) {
+        refreshed = false
+        reloads = 0
+        args = ["id": id, "q": quality, "mode": Library.shared.mode, "audio": audio]
+        token += 1
+        sources = []
+        index = 0
+        currentKind = "offline"
+        onInfo?(["qualities": [], "duration": item.asset.duration.seconds])
+        play(item)
+    }
+
+    private func play(_ item: AVPlayerItem) {
+        let t = token
         statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             DispatchQueue.main.async {
                 guard let self = self, t == self.token, it === self.player.currentItem else { return }

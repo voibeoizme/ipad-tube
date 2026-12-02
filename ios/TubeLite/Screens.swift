@@ -566,20 +566,28 @@ extension UIImage {
 // MARK: - Thư viện: lịch sử + xem sau
 
 final class LibraryController: VideoGridController {
-    private let seg = UISegmentedControl(items: ["Lịch sử", "Xem sau"])
+    private let seg = UISegmentedControl(items: ["Lịch sử", "Xem sau", "Đã tải"])
 
     override func viewDidLoad() {
         allowsRefresh = false
         applyFilters = false
         super.viewDidLoad()
         seg.selectedSegmentIndex = 0
-        seg.addTarget(self, action: #selector(reloadLocal), for: .valueChanged)
-        seg.frame.size.width = 240
+        seg.addTarget(self, action: #selector(segChanged), for: .valueChanged)
+        seg.frame.size.width = 300
         navigationItem.titleView = seg
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Cài đặt", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: Account.shared.signedIn ? "Tài khoản" : "Đăng nhập",
                                                            style: .plain, target: self, action: #selector(openAccount))
         NotificationCenter.default.addObserver(self, selector: #selector(reloadLocal), name: .libraryChanged, object: nil)
+    }
+
+    @objc private func segChanged() {
+        if seg.selectedSegmentIndex == 2 {
+            seg.selectedSegmentIndex = 0
+            navigationController?.pushViewController(DownloadsController(), animated: true)
+        }
+        reload()
     }
 
     override func viewWillAppear(_ animated: Bool) {

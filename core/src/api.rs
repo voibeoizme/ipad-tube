@@ -1,6 +1,6 @@
 //! Các hàm mà giao diện Swift gọi qua `tube_call(method, args_json)`.
 
-use crate::{account, dash, services, subs_io, Core};
+use crate::{account, downloads, dash, services, subs_io, Core};
 use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
 use rustypipe::model::paginator::Paginator;
@@ -117,6 +117,14 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "my_playlist" => account::playlist(core, arg_str(a, "id")).await,
         "like" => account::like(core, arg_str(a, "id"), arg_str(a, "kind")).await,
         "subscribe" => account::subscribe(core, arg_str(a, "id"), a["on"].as_bool().unwrap_or(true)).await,
+        "download" => {
+            let q = a["q"].as_u64().unwrap_or(720) as u32;
+            downloads::start(core, arg_str(a, "id"), q, a["audio"].as_bool().unwrap_or(false), arg_str(a, "dir")).await
+        }
+        "download_status" => Ok(downloads::status(core)),
+        "download_cancel" => Ok(downloads::cancel(core, arg_str(a, "id"))),
+        "transcript" => downloads::transcript(core, arg_str(a, "id"), arg_str(a, "format")).await,
+        "live_chat" => crate::livechat::fetch(core, arg_str(a, "id"), arg_str(a, "cont")).await,
         "drop_pager" => {
             if let Some(id) = a["pager"].as_u64() {
                 core.pagers.lock().unwrap().remove(&id);

@@ -244,6 +244,12 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
             a.addAction(UIAlertAction(title: lib.isLater(v.id) ? "Bỏ khỏi Xem sau" : "Thêm vào Xem sau", style: .default) { _ in
                 lib.toggleLater(v)
             })
+            if !v.live && Downloads.shared.entry(v.id) == nil && !Downloads.shared.isActive(v.id) {
+                a.addAction(UIAlertAction(title: "Tải xuống", style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    Downloads.shared.ask(v, from: self, source: source)
+                })
+            }
             a.addAction(UIAlertAction(title: "Xem từ đầu", style: .default) { [weak self] _ in self?.openVideo(v, start: 0) })
             a.addAction(UIAlertAction(title: "Chỉ nghe tiếng", style: .default) { [weak self] _ in
                 let w = WatchController(video: v, start: nil, queue: [])

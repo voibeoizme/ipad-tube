@@ -538,7 +538,7 @@ async fn dash_seg(State(core): S, Path((id, itag, range)): Path<(String, u32, St
 // ---------- MP4 liền ----------
 
 /// Tổng số byte của luồng: từ thông tin luồng, không có thì hỏi YouTube 1 byte.
-async fn stream_len(core: &Arc<Core>, id: &str, itag: u32) -> Result<u64> {
+pub async fn stream_len(core: &Arc<Core>, id: &str, itag: u32) -> Result<u64> {
     let p = api::player(core, id, false).await?;
     let size = p
         .video_streams

@@ -36,6 +36,9 @@ Với Apple ID miễn phí, app hết hạn sau **7 ngày** (mở lên sẽ tho�
 - **SponsorBlock:** tự bỏ qua / hiện nút / chỉ đánh dấu / tắt cho từng loại đoạn; vạch màu dưới video. **DeArrow** và **Return YouTube Dislike** bật/tắt trong Cài đặt.
 - **Lọc nội dung:** ẩn Shorts, trực tiếp, video đã xem; chặn kênh (giữ lâu video) và từ khoá.
 - **Tài khoản Google** (Thư viện → *Đăng nhập*): app hiện một mã, bạn vào youtube.com/activate (trên iPad hoặc điện thoại), nhập mã, chọn tài khoản. Sau đó có chip *Đề xuất (tài khoản)* ở Trang chủ, video mới từ kênh đăng ký, lịch sử, video đã thích, Xem sau, playlist của bạn, nút 👍 Thích, và nhập kênh đã đăng ký vào app. Theo dõi / bỏ theo dõi trong app đổi luôn trên tài khoản. Khi YouTube chặn trình phát ẩn danh, app tự phát bằng tài khoản.
+- **Tải xuống** (giữ lâu video, hoặc nút *Tải xuống* ở trang xem): 720p/480p/360p hoặc chỉ tiếng; xem không cần mạng trong Thư viện › *Đã tải*.
+- **Bản chép lời** (menu ••• ở trang xem): đọc phụ đề dạng chữ, lưu/chia sẻ tệp .txt hoặc .srt.
+- **Trò chuyện trực tiếp:** nút 💬 khi xem video đang phát trực tiếp (chỉ đọc).
 - **Thư viện:** Lịch sử (thanh đã xem tới đâu), Xem sau, **Cài đặt**: sáng/tối, 8 màu nhấn, nhớ tốc độ theo kênh, tạm dừng lịch sử, nhập/xuất danh sách kênh (NewPipe, FreeTube, OPML, Google Takeout CSV).
 
 ### Khi video không phát

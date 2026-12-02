@@ -10,6 +10,8 @@
 pub mod account;
 pub mod api;
 pub mod dash;
+pub mod downloads;
+pub mod livechat;
 pub mod ffi;
 pub mod proxy;
 pub mod services;
@@ -38,6 +40,8 @@ pub struct Core {
     pub login: Mutex<Option<Arc<rustypipe::client::OauthDeviceCode>>>,
     /// Tên, ảnh của tài khoản đã đăng nhập.
     pub account: Mutex<Option<serde_json::Value>>,
+    /// Các lượt tải video về máy.
+    pub downloads: Mutex<HashMap<String, downloads::Job>>,
     /// Danh sách "tải thêm" đang mở.
     pub pagers: Mutex<HashMap<u64, api::Pager>>,
     /// Bảng phân đoạn DASH đã đọc: "id/itag" -> danh sách phân đoạn.
@@ -108,6 +112,7 @@ pub fn init(storage_dir: &str) -> Result<u16> {
             playlists: Default::default(),
             login: Default::default(),
             account: Default::default(),
+            downloads: Default::default(),
             pagers: Default::default(),
             dash_index: Default::default(),
             next_id: AtomicU64::new(0),
