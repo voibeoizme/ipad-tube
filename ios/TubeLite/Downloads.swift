@@ -300,7 +300,7 @@ final class TranscriptController: UIViewController {
 final class LiveChatController: UITableViewController {
     private let videoId: String
     private var messages: [[String: Any]] = []
-    private var next = ""
+    private var cont = ""
     private var timer: Timer?
     private var stopped = false
 
@@ -338,7 +338,7 @@ final class LiveChatController: UITableViewController {
 
     private func fetch() {
         guard !stopped else { return }
-        Core.shared.call("live_chat", ["id": videoId, "cont": next]) { [weak self] r in
+        Core.shared.call("live_chat", ["id": videoId, "cont": cont]) { [weak self] r in
             guard let self = self, !self.stopped else { return }
             var wait = 5.0
             switch r {
@@ -346,7 +346,7 @@ final class LiveChatController: UITableViewController {
                 let d = v as? [String: Any] ?? [:]
                 let new = d["messages"] as? [[String: Any]] ?? []
                 wait = ((d["wait"] as? NSNumber)?.doubleValue ?? 5000) / 1000
-                if let n = d["next"] as? String { self.next = n } else { self.stopped = true }
+                if let n = d["next"] as? String { self.cont = n } else { self.stopped = true }
                 if !new.isEmpty {
                     let atBottom = self.tableView.contentOffset.y + self.tableView.bounds.height >= self.tableView.contentSize.height - 80
                     self.messages += new
