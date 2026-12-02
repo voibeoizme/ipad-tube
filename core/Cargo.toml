@@ -1,0 +1,37 @@
+[package]
+name = "tubecore"
+version = "0.1.0"
+edition = "2021"
+description = "Lõi Rust của app Tube cho iPad: gọi YouTube, proxy luồng video cho AVPlayer"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "tubecli"
+path = "src/bin/tubecli.rs"
+
+[dependencies]
+rustypipe = { version = "0.11.4", default-features = false, features = ["rss", "rustls-tls-webpki-roots"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "query"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+urlencoding = "2"
+time = "0.3"
+url = "2"
+
+[patch.crates-io]
+# rquickjs-sys không kèm sẵn bindings cho iOS. Bản vendor thêm bindings
+# aarch64-apple-ios (giống hệt aarch64-apple-darwin: cùng ABI 64-bit của Apple).
+rquickjs-sys = { path = "../vendor/rquickjs-sys" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,88 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Chọn Xcode 16
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)
+          echo "Dùng $X"
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
+      - name: Rust cho iOS
+        run: |
+          rustup update stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: cargo-ios-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml') }}
+          restore-keys: cargo-ios-
+
+      - name: Kiểm thử lõi Rust (trên macOS)
+        working-directory: core
+        run: cargo test --lib --release
+
+      - name: Build lõi Rust (aarch64-apple-ios)
+        working-directory: core
+        run: |
+          cargo build --release --lib --target aarch64-apple-ios
+          ls -lh target/aarch64-apple-ios/release/libtubecore.a
+
+      - name: Tạo project Xcode
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build app
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project TubeLite.xcodeproj -scheme TubeLite -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -80
+
+      - name: Đóng gói IPA (chưa ký)
+        working-directory: ios
+        run: |
+          rm -rf Payload && mkdir Payload
+          cp -R build/Release-iphoneos/TubeLite.app Payload/
+          otool -l Payload/TubeLite.app/TubeLite | grep -A4 -E "LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION" | head -12
+          zip -qry ../TubeLite.ipa Payload
+          ls -lh ../TubeLite.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TubeLite-ipa
+          path: TubeLite.ipa
+
+      - name: Đăng lên bản phát hành "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest TubeLite.ipa --title "Bản mới nhất" \
+            --notes "Build tự động từ commit ${GITHUB_SHA::7}. Cài bằng Sideloadly, xem README."

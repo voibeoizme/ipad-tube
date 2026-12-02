@@ -1,0 +1,115 @@
+import Foundation
+
+struct Video: Codable, Equatable {
+    var id: String
+    var title: String
+    var channel: String?
+    var channelId: String?
+    var avatar: String?
+    var duration: Double?
+    var views: Double?
+    var date: Double?
+    var dateText: String?
+    var live: Bool
+
+    init(id: String, title: String) {
+        self.id = id
+        self.title = title
+        self.live = false
+    }
+
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any], let id = d["id"] as? String else { return nil }
+        self.id = id
+        title = d["title"] as? String ?? ""
+        channel = d["channel"] as? String
+        channelId = d["channelId"] as? String
+        avatar = d["avatar"] as? String
+        duration = (d["duration"] as? NSNumber)?.doubleValue
+        views = (d["views"] as? NSNumber)?.doubleValue
+        date = (d["date"] as? NSNumber)?.doubleValue
+        dateText = d["dateText"] as? String
+        live = d["live"] as? Bool ?? false
+    }
+
+    static func list(_ any: Any?) -> [Video] {
+        return (any as? [Any] ?? []).compactMap { Video($0) }
+    }
+
+    static func == (a: Video, b: Video) -> Bool { return a.id == b.id }
+
+    /// Dòng phụ: kênh · lượt xem · thời gian
+    var meta: String {
+        var parts: [String] = []
+        if let v = views { parts.append(Fmt.views(v)) }
+        if live {
+            parts.append("Đang trực tiếp")
+        } else if let d = date {
+            parts.append(Fmt.ago(d))
+        } else if let t = dateText, !t.isEmpty {
+            parts.append(t)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct Channel: Codable, Equatable {
+    var id: String
+    var name: String
+    var avatar: String?
+    static func == (a: Channel, b: Channel) -> Bool { return a.id == b.id }
+}
+
+struct HistoryEntry: Codable {
+    var video: Video
+    var position: Double
+    var duration: Double
+    var watchedAt: Double
+
+    var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(1, max(0, position / duration))
+    }
+}
+
+enum Fmt {
+    static func duration(_ s: Double?) -> String {
+        guard let s = s, s > 0 else { return "" }
+        let t = Int(s)
+        let h = t / 3600, m = (t % 3600) / 60, sec = t % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+
+    private static func short(_ n: Double) -> String {
+        func f(_ x: Double, _ unit: String) -> String {
+            let s = x >= 10 ? String(format: "%.0f", x) : String(format: "%.1f", x)
+            return s.replacingOccurrences(of: ".0", with: "").replacingOccurrences(of: ".", with: ",") + " " + unit
+        }
+        if n >= 1e9 { return f(n / 1e9, "T") }
+        if n >= 1e6 { return f(n / 1e6, "Tr") }
+        if n >= 1e3 { return f(n / 1e3, "N") }
+        return String(Int(n))
+    }
+
+    static func views(_ n: Double) -> String { return short(n) + " lượt xem" }
+    static func subscribers(_ n: Double) -> String { return short(n) + " người đăng ký" }
+
+    static func ago(_ ts: Double) -> String {
+        let d = Date().timeIntervalSince1970 - ts
+        if d < 60 { return "vừa xong" }
+        let units: [(Double, String)] = [(31_536_000, "năm"), (2_592_000, "tháng"), (604_800, "tuần"), (86_400, "ngày"), (3_600, "giờ"), (60, "phút")]
+        for (sec, name) in units where d >= sec {
+            return "\(Int(d / sec)) \(name) trước"
+        }
+        return "vừa xong"
+    }
+}
+
+/// Lấy mã video từ link YouTube (watch?v=, youtu.be/, shorts/, live/, embed/).
+func youtubeID(from text: String) -> String? {
+    let pattern = "(?:v=|youtu\\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})"
+    guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+    let ns = text as NSString
+    guard let m = re.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length)) else { return nil }
+    return ns.substring(with: m.range(at: 1))
+}

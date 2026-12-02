@@ -1,0 +1,6 @@
+target/
+*.ipa
+build/
+DerivedData/
+.DS_Store
+ios/TubeLite.xcodeproj/
