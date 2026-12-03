@@ -140,8 +140,10 @@ final class CommentView: UIView {
     private var expanded = false
     private var loadingReplies = false
     private let indent: Bool
-    /// Thu gọn: ép phần phản hồi cao 0 (chỉ ẩn thì vẫn giữ chỗ, để lại khoảng trống).
-    private var collapse: NSLayoutConstraint!
+    /// Đáy của ô: dưới phần phản hồi (mở) hoặc dưới dòng lượt thích (thu gọn).
+    /// Chỉ ẩn phần phản hồi thì nó vẫn giữ chỗ, để lại khoảng trống.
+    private var bottomOpen: NSLayoutConstraint!
+    private var bottomClosed: NSLayoutConstraint!
 
     init(_ c: [String: Any], indent: Bool = false) {
         self.indent = indent
@@ -220,10 +222,10 @@ final class CommentView: UIView {
             self.replies.topAnchor.constraint(equalTo: foot.bottomAnchor),
             self.replies.leadingAnchor.constraint(equalTo: head.leadingAnchor),
             self.replies.trailingAnchor.constraint(equalTo: trailingAnchor),
-            self.replies.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
-        collapse = self.replies.heightAnchor.constraint(equalToConstant: 0)
-        collapse.isActive = true
+        bottomOpen = self.replies.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
+        bottomClosed = foot.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
+        bottomClosed.isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -241,7 +243,13 @@ final class CommentView: UIView {
         expanded.toggle()
         setFoot(expanded)
         replies.isHidden = !expanded
-        collapse.isActive = !expanded
+        if expanded {
+            bottomClosed.isActive = false
+            bottomOpen.isActive = true
+        } else {
+            bottomOpen.isActive = false
+            bottomClosed.isActive = true
+        }
         if expanded && replies.arrangedSubviews.isEmpty { loadReplies() }
         setNeedsLayout()
         invalidateIntrinsicContentSize()
