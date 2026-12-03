@@ -86,6 +86,10 @@ final class VideoCell: UICollectionViewCell {
         avatar.image = nil
         if showAvatar, !v.isChannel, let a = v.avatar, !a.isEmpty {
             avatar.setRemote(Core.shared.imageURL(a))
+        } else if showAvatar, let c = v.channelId, !c.isEmpty,
+                  let enc = c.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+            // mục từ tài khoản (giao diện TV) không kèm ảnh kênh: hỏi theo mã kênh
+            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"))
         }
         avatar.isHidden = !showAvatar
         titleLabel.text = v.title

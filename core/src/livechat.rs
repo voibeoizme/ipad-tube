@@ -236,3 +236,56 @@ mod tests {
         assert_eq!(parse_vi_count("3.215 người đăng ký"), Some(3215));
     }
 }
+
+static AVATARS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+
+/// Ảnh đại diện của kênh (mã UC… hoặc @handle), nhớ lại sau lần đầu.
+/// Giao diện TV không gửi ảnh kênh nên trang chủ phải tự hỏi.
+pub async fn channel_avatar(core: &Core, id: &str) -> Result<Option<String>> {
+    if let Some(a) = AVATARS.lock().unwrap().get_or_insert_with(Default::default).get(id) {
+        return Ok(a.clone());
+    }
+    let browse_id = if id.starts_with("UC") {
+        id.to_string()
+    } else {
+        let r = call(core, "navigation/resolve_url", json!({ "url": format!("https://www.youtube.com/{id}") })).await?;
+        find(&r, "browseEndpoint")
+            .and_then(|b| b.get("browseId"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("không tìm thấy kênh {id}"))?
+            .to_string()
+    };
+    let r = call(core, "browse", json!({ "browseId": browse_id })).await?;
+    let url = r
+        .pointer("/metadata/channelMetadataRenderer/avatar")
+        .and_then(|a| best_thumb(a))
+        .or_else(|| {
+            find(&r, "pageHeaderViewModel")
+                .and_then(|h| find(h, "avatarViewModel"))
+                .and_then(|a| a.pointer("/image/sources"))
+                .and_then(Value::as_array)
+                .and_then(|s| s.iter().filter_map(|x| x.get("url").and_then(Value::as_str)).next())
+                .map(str::to_string)
+        })
+        .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u })
+        .map(|u| small_avatar(&u));
+    let mut m = AVATARS.lock().unwrap();
+    let m = m.get_or_insert_with(Default::default);
+    if m.len() > 2000 {
+        m.clear();
+    }
+    m.insert(id.to_string(), url.clone());
+    Ok(url)
+}
+
+/// "...=s900-c-k..." -> "...=s176-c-k..." (ảnh nhỏ, đỡ tốn bộ nhớ iPad cũ)
+fn small_avatar(u: &str) -> String {
+    if let Some(i) = u.rfind("=s") {
+        let rest = &u[i + 2..];
+        let n = rest.chars().take_while(char::is_ascii_digit).count();
+        if n > 0 {
+            return format!("{}=s176{}", &u[..i], &rest[n..]);
+        }
+    }
+    u.to_string()
+}

@@ -27,11 +27,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let tabs = UITabBarController()
         tabs.viewControllers = [
             nav(HomeController(), title: "Trang chủ", icon: Icons.home()),
-            nav(ShortsController(), title: "Shorts", icon: Icons.shorts()),
             nav(SubsFeedController(), title: "Kênh đăng ký", icon: Icons.people()),
             nav(LibraryController(), title: "Bạn", icon: Icons.library()),
         ]
-        tabs.selectedIndex = selectedTab
+        tabs.selectedIndex = min(max(selectedTab, 0), tabs.viewControllers!.count - 1)
         window?.backgroundColor = Theme.bg
         window?.tintColor = Theme.accent
         window?.rootViewController = tabs

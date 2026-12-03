@@ -39,6 +39,7 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/dseg/:id/:itag/:range", get(dash_seg))
         .route("/raw/:id/:itag", get(raw))
         .route("/dthumb/:id", get(dthumb))
+        .route("/cavatar/:id", get(cavatar))
         .route("/subs/:id/:file", get(subs))
         .layer(axum::middleware::from_fn(log_requests))
         .with_state(core)
@@ -840,6 +841,22 @@ async fn dthumb(State(core): S, Path(id): Path<String>, Query(q): Query<TQ>) -> 
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     Ok(pass(resp, None, "public, max-age=86400"))
+}
+
+/// Ảnh kênh theo mã kênh (UC… hoặc @handle), cho các mục không kèm ảnh kênh.
+async fn cavatar(State(core): S, Path(id): Path<String>) -> R {
+    let ok = id.len() <= 100 && (id.starts_with("UC") || id.starts_with('@')) && !id.contains('/');
+    if !ok {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    let Some(u) = crate::livechat::channel_avatar(&core, &id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let resp = fetch(&core, &u, None, None).await?;
+    if !resp.status().is_success() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    Ok(pass(resp, None, "public, max-age=604800"))
 }
 
 // ---------- Phụ đề ----------

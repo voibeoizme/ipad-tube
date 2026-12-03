@@ -234,7 +234,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
 
     private func rebuildUI() {
         // Dựng lại giao diện với màu mới, rồi mở lại trang Cài đặt.
-        AppDelegate.shared.rebuild(selectedTab: 4)
+        AppDelegate.shared.rebuild(selectedTab: 2)
         if let tabs = AppDelegate.shared.window?.rootViewController as? UITabBarController,
            let nav = tabs.selectedViewController as? UINavigationController {
             nav.pushViewController(SettingsController(style: .grouped), animated: false)
