@@ -476,8 +476,26 @@ async fn hls_seg(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>, h:
     let range = parse_range(&h).and_then(|(a, b)| Some((a, b?)));
     // Đoạn HLS chỉ vài giây (1–3 MB): tải trọn rồi mới gửi, lỗi thì thử lại.
     let body = url_bytes(&core, u.as_str(), Some(&ua(&core, &p)), range).await.map_err(fetch_err)?;
+    throttle(body.len()).await;
     let ctype = if body.first() == Some(&0x47) { "video/mp2t" } else { "video/mp4" };
     Ok(bytes_response(body, ctype, "max-age=3600"))
+}
+
+/// Chỉ để thử: TUBE_THROTTLE_KBPS giả lập mạng chậm (chia chung băng thông cho mọi đoạn).
+async fn throttle(len: usize) {
+    static RATE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    static NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let Some(kbps) = *RATE.get_or_init(|| std::env::var("TUBE_THROTTLE_KBPS").ok().and_then(|v| v.parse().ok())) else { return };
+    let dur = std::time::Duration::from_secs_f64(len as f64 * 8.0 / (kbps * 1000.0));
+    let done = {
+        let mut n = NEXT.lock().unwrap();
+        let now = std::time::Instant::now();
+        let start = n.filter(|t| *t > now).unwrap_or(now);
+        let end = start + dur;
+        *n = Some(end);
+        end
+    };
+    tokio::time::sleep_until(done.into()).await;
 }
 
 fn bytes_response(body: Bytes, ctype: &str, cache: &str) -> Response {
@@ -548,6 +566,7 @@ async fn dash_seg(State(core): S, Path((id, itag, range)): Path<(String, u32, St
         .filter(|(a, b)| b >= a && b - a < 64 << 20)
         .ok_or_else(|| Err(StatusCode::BAD_REQUEST, "khoảng byte hỏng".into()))?;
     let body = itag_range(&core, &id, itag, a, b).await?;
+    throttle(body.len()).await;
     Ok(bytes_response(body, "video/mp4", "max-age=3600"))
 }
 

@@ -9,6 +9,9 @@ on:
       q:
         description: "chất lượng"
         default: "720"
+      kbps:
+        description: "giả lập mạng chậm (kbit/s, 0 = không)"
+        default: "0"
 
 jobs:
   probe:
@@ -29,6 +32,7 @@ jobs:
         run: cargo build --release --bin tubecli
       - name: Lấy nguồn phát, chạy proxy
         run: |
+          if [ "${{ inputs.kbps }}" != "0" ]; then export TUBE_THROTTLE_KBPS="${{ inputs.kbps }}"; fi
           core/target/release/tubecli probe "${{ inputs.id }}" /tmp/src.json "${{ inputs.q }}" > /tmp/proxy.log 2>&1 &
           for i in $(seq 1 60); do [ -f /tmp/src.json ] && break; sleep 1; done
           cat /tmp/src.json | head -80
@@ -40,7 +44,7 @@ jobs:
           seen = set()
           for mode, r in d.items():
               for s in (r.get('ok') or {}).get('sources', []):
-                  if s['kind'] in seen: continue
+                  if s['kind'] in seen or s['kind'] == 'direct': continue
                   seen.add(s['kind'])
                   print(s['kind'], s['url'])
           PY

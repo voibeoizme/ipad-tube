@@ -66,16 +66,16 @@ Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
     switch step {
     case 2: player.play()
     case 15: seek(0.5)
-    case 45:
-        let ok = abs(player.currentTime().seconds - seekTarget) < 40 && player.currentTime().seconds > seekTarget
+    case 75:
+        let ok = abs(player.currentTime().seconds - seekTarget) < 70 && player.currentTime().seconds > seekTarget
         checks.append("seek50=\(ok ? "OK" : "FAIL")")
         seek(0.85)
-    case 75:
+    case 135:
         let ok = player.currentTime().seconds > seekTarget
         checks.append("seek85=\(ok ? "OK" : "FAIL")")
         seek(0.2)
-    case 100:
-        let ok = player.currentTime().seconds > seekTarget && player.currentTime().seconds < seekTarget + 40
+    case 180:
+        let ok = player.currentTime().seconds > seekTarget && player.currentTime().seconds < seekTarget + 60
         checks.append("seek20=\(ok ? "OK" : "FAIL")")
         log("RESULT \(checks.joined(separator: " "))")
         exit(0)
