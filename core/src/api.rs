@@ -652,6 +652,12 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
             for (k, v) in cj.as_object().unwrap() {
                 o[k] = v.clone();
             }
+            // đủ kênh / lượt xem / thời gian cho video đề xuất
+            match tokio::time::timeout(std::time::Duration::from_secs(8), crate::livechat::related(core, id)).await {
+                Ok(Ok(list)) if !list.is_empty() => o["related"] = json!(list),
+                Ok(Err(e)) => crate::tlog!("[đề xuất] không đọc được trang xem: {e:#}"),
+                _ => {}
+            }
             o["relatedPager"] = json!(store_pager(core, Pager::Videos(d.recommended)));
             o["topComments"] = json!(store_pager(core, Pager::Comments(d.top_comments)));
             o["latestComments"] = json!(store_pager(core, Pager::Comments(d.latest_comments)));

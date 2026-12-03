@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 const WEB_VERSION: &str = "2.20251120.01.00";
 
-async fn call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> {
+pub(crate) async fn call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> {
     body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "vi", "gl": "VN" } });
     let r = core
         .http
@@ -101,4 +101,84 @@ pub async fn fetch(core: &Core, id: &str, cont: &str) -> Result<Value> {
         wait = n.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
     }
     Ok(json!({"messages": msgs, "next": next, "wait": wait.clamp(1000, 10000)}))
+}
+
+/// Video đề xuất từ trang xem (WEB `next`), đọc thẳng `lockupViewModel` để có đủ
+/// kênh, lượt xem, thời gian đăng, thời lượng (rustypipe bỏ mất kênh khi tên kênh
+/// không kèm link, và không đọc được kiểu lượt xem mới "12 N").
+pub async fn related(core: &Core, id: &str) -> Result<Vec<Value>> {
+    let r = call(core, "next", json!({ "videoId": id })).await?;
+    let mut list = Vec::new();
+    crate::account::find_all(&r, "lockupViewModel", &mut list);
+    let mut out = Vec::new();
+    for l in list {
+        if l.get("contentType").and_then(Value::as_str) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
+            continue;
+        }
+        let Some(vid) = l.get("contentId").and_then(Value::as_str) else { continue };
+        let md = l.pointer("/metadata/lockupMetadataViewModel");
+        let title = md.and_then(|m| m.pointer("/title/content")).and_then(Value::as_str).unwrap_or_default();
+        let rows: Vec<Vec<String>> = md
+            .and_then(|m| m.pointer("/metadata/contentMetadataViewModel/metadataRows"))
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        row.get("metadataParts")
+                            .and_then(Value::as_array)
+                            .map(|ps| {
+                                ps.iter()
+                                    .filter_map(|p| p.pointer("/text/content").and_then(Value::as_str))
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let channel = rows.first().map(|r| r.join(" và "));
+        let (views, date) = match rows.get(1) {
+            Some(r) => (r.first().cloned(), r.get(1).cloned()),
+            None => (None, None),
+        };
+        let mut badges = Vec::new();
+        if let Some(img) = l.get("contentImage") {
+            crate::account::find_all(img, "thumbnailBadgeViewModel", &mut badges);
+        }
+        let badge = badges.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).next().unwrap_or("");
+        let duration = parse_clock(badge);
+        let live = badge.to_lowercase().contains("trực tiếp") || badge.to_lowercase().contains("live");
+        let avatar = md
+            .and_then(|m| crate::account::find(m, "avatarViewModel"))
+            .and_then(|a| a.pointer("/image/sources/0/url"))
+            .and_then(Value::as_str);
+        // channelId (nếu có link)
+        let channel_id = md
+            .and_then(|m| crate::account::find(m, "browseEndpoint"))
+            .and_then(|b| b.get("browseId"))
+            .and_then(Value::as_str)
+            .filter(|b| b.starts_with("UC"));
+        // "12 N lượt xem" hoặc "12 N": giữ chữ, thêm "lượt xem" nếu thiếu
+        let views = views.map(|v| if v.contains("xem") || v.contains("view") { v } else { format!("{v} lượt xem") });
+        out.push(json!({
+            "type": "video", "id": vid, "title": title, "channel": channel, "channelId": channel_id,
+            "viewsText": views, "dateText": date, "duration": duration, "live": live, "avatar": avatar,
+        }));
+    }
+    Ok(out)
+}
+
+/// "1:20:42" -> 4842
+fn parse_clock(s: &str) -> Option<u64> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut t = 0u64;
+    for p in parts {
+        t = t * 60 + p.trim().parse::<u64>().ok()?;
+    }
+    Some(t)
 }
