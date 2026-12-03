@@ -332,6 +332,10 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // mở một trang khác chồng lên (kênh, video khác…): dừng video này
+        if !isMovingFromParent, presentedViewController == nil, navigationController?.topViewController !== self {
+            player.pause()
+        }
         if isMovingFromParent {
             saveProgress(force: true)
             player.pause()
@@ -520,7 +524,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
             return false
         }
         if let id = youtubeID(from: url.absoluteString) {
-            navigationController?.pushViewController(WatchController(video: Video(id: id, title: ""), start: nil), animated: true)
+            switchTo(Video(id: id, title: ""))
             return false
         }
         return true
@@ -581,8 +585,15 @@ final class WatchController: UIViewController, UITextViewDelegate {
         updateButtons()
     }
 
+    /// Như YouTube: bấm video đề xuất thì đổi hẳn sang video đó ngay trong trang này.
     @objc private func openRelated(_ row: RelatedRow) {
-        navigationController?.pushViewController(WatchController(video: row.video, start: nil), animated: true)
+        switchTo(row.video)
+    }
+
+    private func switchTo(_ v: Video) {
+        player.pause()
+        loader.cancel()
+        load(v, start: nil)
     }
 
     @objc private func openQueued(_ row: RelatedRow) {
