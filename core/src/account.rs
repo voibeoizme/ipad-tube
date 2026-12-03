@@ -125,7 +125,61 @@ fn page(core: &Core, r: &Value) -> Value {
 
 pub async fn more(core: &Core, token: &str) -> Result<(Vec<Value>, Option<String>)> {
     let r = browse(core, json!({ "continuation": token })).await?;
-    Ok(collect(&r))
+    let (mut items, cont) = collect(&r);
+    fix_owners(core, &mut items).await;
+    Ok((items, cont))
+}
+
+static OWNERS: std::sync::Mutex<Option<std::collections::HashMap<String, (String, String)>>> = std::sync::Mutex::new(None);
+
+/// Giao diện TV đôi khi ghi tên nghệ sĩ (của bài hát) thay cho kênh đăng video.
+/// Hỏi oEmbed (nhẹ, không cần đăng nhập) để lấy đúng kênh đã đăng.
+async fn fix_owners(core: &Core, items: &mut [Value]) {
+    let ids: Vec<String> = items
+        .iter()
+        .filter(|v| v["type"] == "video")
+        .filter_map(|v| v["id"].as_str().map(str::to_string))
+        .filter(|id| !OWNERS.lock().unwrap().get_or_insert_with(Default::default).contains_key(id))
+        .collect();
+    let jobs = ids.into_iter().map(|id| async move {
+        let r: Value = core
+            .http
+            .get("https://www.youtube.com/oembed")
+            .query(&[("url", format!("https://www.youtube.com/watch?v={id}")), ("format", "json".into())])
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let name = r.get("author_name")?.as_str()?.to_string();
+        let url = r.get("author_url").and_then(Value::as_str).unwrap_or("");
+        let handle = url.rsplit('/').next().filter(|h| h.starts_with('@') || h.starts_with("UC")).unwrap_or("").to_string();
+        Some((id, name, handle))
+    });
+    let got = futures::future::join_all(jobs).await;
+    {
+        let mut m = OWNERS.lock().unwrap();
+        let m = m.get_or_insert_with(Default::default);
+        if m.len() > 3000 {
+            m.clear();
+        }
+        for (id, name, handle) in got.into_iter().flatten() {
+            m.insert(id, (name, handle));
+        }
+    }
+    let m = OWNERS.lock().unwrap();
+    let Some(m) = m.as_ref() else { return };
+    for v in items.iter_mut() {
+        let Some((name, handle)) = v["id"].as_str().and_then(|id| m.get(id)) else { continue };
+        if v["channel"].as_str() != Some(name.as_str()) {
+            v["channel"] = json!(name);
+            if !handle.is_empty() {
+                v["channelId"] = json!(handle);
+            }
+        }
+    }
 }
 
 /// "home" | "subs" | "history" | "liked" | "later"
@@ -140,7 +194,10 @@ pub async fn feed(core: &Arc<Core>, which: &str) -> Result<Value> {
         _ => bail!("không có mục {which}"),
     };
     let r = browse(core, json!({ "browseId": id })).await?;
-    Ok(page(core, &r))
+    let (mut items, cont) = collect(&r);
+    fix_owners(core, &mut items).await;
+    let pager = cont.and_then(|c| crate::api::store_pager(core, crate::api::Pager::Tv(c)));
+    Ok(json!({"items": items, "pager": pager}))
 }
 
 /// Kênh mà tài khoản đã đăng ký.
