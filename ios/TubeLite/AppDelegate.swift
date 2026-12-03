@@ -28,7 +28,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         tabs.viewControllers = [
             nav(HomeController(), title: "Trang chủ", icon: Icons.home()),
             nav(ShortsController(), title: "Shorts", icon: Icons.shorts()),
-            nav(SubscriptionsController(), title: "Kênh đăng ký", icon: Icons.people()),
+            nav(SubsFeedController(), title: "Kênh đăng ký", icon: Icons.people()),
             nav(LibraryController(), title: "Bạn", icon: Icons.library()),
         ]
         tabs.selectedIndex = selectedTab

@@ -15,6 +15,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     var allowsRefresh = true
     /// Áp dụng bộ lọc nội dung (ẩn Shorts, kênh bị chặn…)
     var applyFilters = true
+    var topBarHeight: CGFloat = 50
     /// Thanh nằm trên lưới (chip chọn mục)
     var topBar: UIView? {
         didSet {
@@ -64,8 +65,8 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
         let b = view.bounds
         var top: CGFloat = 0
         if let bar = topBar {
-            bar.frame = CGRect(x: 0, y: 0, width: b.width, height: 50)
-            top = 50
+            bar.frame = CGRect(x: 0, y: 0, width: b.width, height: topBarHeight)
+            top = topBarHeight
         }
         let old = collection.frame.width
         collection.frame = CGRect(x: 0, y: top, width: b.width, height: b.height - top)

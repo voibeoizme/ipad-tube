@@ -493,7 +493,7 @@ final class SubscriptionsController: UITableViewController {
         tableView.separatorColor = Theme.line
         tableView.rowHeight = 64
         tableView.tableFooterView = UIView()
-        Chrome.install(self, logo: false, extra: [editButtonItem])
+        navigationItem.rightBarButtonItem = editButtonItem
         let rc = UIRefreshControl()
         rc.tintColor = Theme.sub
         rc.addTarget(self, action: #selector(pullSync(_:)), for: .valueChanged)
