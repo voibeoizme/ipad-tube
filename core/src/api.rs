@@ -125,6 +125,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "my_playlists" => account::playlists(core).await,
         "my_playlist" => account::playlist(core, arg_str(a, "id")).await,
         "like" => account::like(core, arg_str(a, "id"), arg_str(a, "kind")).await,
+        "later_edit" => account::later_edit(core, arg_str(a, "id"), a["add"].as_bool().unwrap_or(true)).await,
         "subscribe" => account::subscribe(core, arg_str(a, "id"), a["on"].as_bool().unwrap_or(true)).await,
         "download" => {
             let q = a["q"].as_u64().unwrap_or(720) as u32;

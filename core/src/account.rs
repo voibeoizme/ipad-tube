@@ -214,6 +214,17 @@ pub async fn like(core: &Arc<Core>, video: &str, kind: &str) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Thêm / bỏ video khỏi danh sách "Xem sau" của tài khoản.
+pub async fn later_edit(core: &Arc<Core>, video: &str, add: bool) -> Result<Value> {
+    let action = if add {
+        json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": video })
+    } else {
+        json!({ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": video })
+    };
+    tv_call(core, "browse/edit_playlist", json!({ "playlistId": "WL", "actions": [action] })).await?;
+    Ok(Value::Null)
+}
+
 pub async fn subscribe(core: &Arc<Core>, channel: &str, on: bool) -> Result<Value> {
     let ep = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
     tv_call(core, ep, json!({ "channelIds": [channel] })).await?;

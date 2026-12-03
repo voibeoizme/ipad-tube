@@ -626,15 +626,50 @@ final class LibraryController: VideoGridController {
         reloadLocal()
     }
 
-    @objc private func reloadLocal() { reload() }
+    @objc private func reloadLocal() {
+        // đang ẩn (ví dụ đang xem video): không tải lại từ tài khoản liên tục
+        if Account.shared.signedIn && view.window == nil { return }
+        reload()
+    }
 
     override func queue(startingAt index: Int) -> [Video] {
         return seg.selectedSegmentIndex == 1 ? Array(items[index...]) : []
     }
 
+    private var token = 0
+
+    /// Đã đăng nhập: Lịch sử và Xem sau lấy từ tài khoản YouTube (khớp với YouTube),
+    /// chưa đăng nhập thì dùng danh sách lưu trong máy.
     override func reload() {
         let lib = Library.shared
-        if seg.selectedSegmentIndex == 0 {
+        let which = seg.selectedSegmentIndex
+        token += 1
+        let t = token
+        if Account.shared.signedIn {
+            if items.isEmpty { showLoading() }
+            Core.shared.call("my_feed", ["which": which == 0 ? "history" : "later"]) { [weak self] r in
+                guard let self = self, t == self.token else { return }
+                switch r {
+                case .success(let v):
+                    let d = v as? [String: Any] ?? [:]
+                    let list = Video.list(d["items"])
+                    if which == 1 { lib.accountLater = Set(list.map { $0.id }) }
+                    self.show(list, pager: d["pager"] as? Int,
+                              empty: which == 0 ? "Lịch sử xem trên tài khoản đang trống." : "Danh sách Xem sau trên tài khoản đang trống.")
+                case .failure(let e):
+                    Core.shared.log("[bạn] không tải được từ tài khoản: \(e.message)")
+                    self.showLocal(which)
+                    toast(self, "Không tải được từ tài khoản (\(e.message)), đang hiện bản trong máy")
+                }
+            }
+            return
+        }
+        showLocal(which)
+    }
+
+    private func showLocal(_ which: Int) {
+        let lib = Library.shared
+        if which == 0 {
             show(lib.history.map { $0.video }, pager: nil,
                  empty: lib.pauseHistory ? "Đang tạm dừng lưu lịch sử (bật lại trong Cài đặt)." : "Chưa xem video nào.")
         } else {

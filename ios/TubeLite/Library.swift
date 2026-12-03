@@ -262,13 +262,24 @@ final class Library {
     // MARK: Xem sau
     var later: [Video] { return d.later }
 
-    func isLater(_ id: String) -> Bool { return d.later.contains { $0.id == id } }
+    func isLater(_ id: String) -> Bool { return accountLater.contains(id) || d.later.contains { $0.id == id } }
+
+    /// Video trong "Xem sau" của tài khoản (lấy lúc mở tab Bạn) để biết nút Lưu đang bật hay tắt.
+    var accountLater = Set<String>()
 
     func toggleLater(_ v: Video) {
+        let add = !isLater(v.id)
         if let i = d.later.firstIndex(of: v) {
             d.later.remove(at: i)
-        } else {
+        } else if add {
             d.later.insert(v, at: 0)
+        }
+        if Account.shared.signedIn {
+            if add { accountLater.insert(v.id) } else { accountLater.remove(v.id) }
+            // đồng bộ lên tài khoản YouTube
+            Core.shared.call("later_edit", ["id": v.id, "add": add]) { r in
+                if case .failure(let e) = r { Core.shared.log("[xem sau] lỗi đồng bộ: \(e.message)") }
+            }
         }
         save()
     }
