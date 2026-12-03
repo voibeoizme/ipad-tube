@@ -126,78 +126,8 @@ fn page(core: &Core, r: &Value) -> Value {
 pub async fn more(core: &Core, token: &str) -> Result<(Vec<Value>, Option<String>)> {
     let r = browse(core, json!({ "continuation": token })).await?;
     let (mut items, cont) = collect(&r);
-    fix_owners(core, &mut items).await;
+    crate::web::fix_owners(core, &mut items).await;
     Ok((items, cont))
-}
-
-static OWNERS: std::sync::Mutex<Option<std::collections::HashMap<String, (String, String)>>> = std::sync::Mutex::new(None);
-
-/// Giao diện TV đôi khi ghi tên nghệ sĩ (của bài hát) thay cho kênh đăng video.
-/// Hỏi oEmbed (nhẹ, không cần đăng nhập) để lấy đúng kênh đã đăng.
-async fn fix_owners(core: &Core, items: &mut [Value]) {
-    let ids: Vec<String> = items
-        .iter()
-        .filter(|v| v["type"] == "video")
-        .filter_map(|v| v["id"].as_str().map(str::to_string))
-        .filter(|id| !OWNERS.lock().unwrap().get_or_insert_with(Default::default).contains_key(id))
-        .collect();
-    let jobs = ids.into_iter().map(|id| async move {
-        let r: Value = core
-            .http
-            .get("https://www.youtube.com/oembed")
-            .query(&[("url", format!("https://www.youtube.com/watch?v={id}")), ("format", "json".into())])
-            .timeout(std::time::Duration::from_secs(4))
-            .send()
-            .await
-            .ok()?
-            .json()
-            .await
-            .ok()?;
-        let name = r.get("author_name")?.as_str()?.to_string();
-        let url = r.get("author_url").and_then(Value::as_str).unwrap_or("");
-        let handle = url.rsplit('/').next().filter(|h| h.starts_with('@') || h.starts_with("UC")).unwrap_or("").to_string();
-        Some((id, name, handle))
-    });
-    let got = futures::future::join_all(jobs).await;
-    {
-        let mut m = OWNERS.lock().unwrap();
-        let m = m.get_or_insert_with(Default::default);
-        if m.len() > 3000 {
-            m.clear();
-        }
-        for (id, name, handle) in got.into_iter().flatten() {
-            m.insert(id, (name, handle));
-        }
-    }
-    {
-        let g = OWNERS.lock().unwrap();
-        if let Some(m) = g.as_ref() {
-            for v in items.iter_mut() {
-                let Some((name, handle)) = v["id"].as_str().and_then(|id| m.get(id)) else { continue };
-                let differs = v["channel"].as_str() != Some(name.as_str());
-                if differs {
-                    v["channel"] = json!(name);
-                }
-                if !handle.is_empty() && (differs || !v["channelId"].is_string()) {
-                    v["channelId"] = json!(handle);
-                }
-            }
-        }
-    }
-    fill_avatars(core, items).await;
-}
-
-/// Thẻ của giao diện TV không kèm ảnh kênh. Chỉ điền ảnh đã biết (không chờ mạng,
-/// để danh sách hiện ngay); ảnh chưa biết thì ô video tự hỏi /cavatar.
-async fn fill_avatars(_core: &Core, items: &mut [Value]) {
-    for v in items.iter_mut() {
-        if v["avatar"].is_string() {
-            continue;
-        }
-        if let Some(a) = v["channelId"].as_str().and_then(crate::livechat::cached_avatar) {
-            v["avatar"] = json!(a);
-        }
-    }
 }
 
 /// "home" | "subs" | "history" | "liked" | "later"
@@ -213,7 +143,7 @@ pub async fn feed(core: &Arc<Core>, which: &str) -> Result<Value> {
     };
     let r = browse(core, json!({ "browseId": id })).await?;
     let (mut items, cont) = collect(&r);
-    fix_owners(core, &mut items).await;
+    crate::web::fix_owners(core, &mut items).await;
     let pager = cont.and_then(|c| crate::api::store_pager(core, crate::api::Pager::Tv(c)));
     Ok(json!({"items": items, "pager": pager}))
 }
@@ -476,7 +406,7 @@ fn parse_video(r: &Value) -> Option<Value> {
     let channel = owner.map(text).filter(|s| !s.is_empty());
     let channel_id = owner.and_then(|o| o.pointer("/runs/0/navigationEndpoint/browseEndpoint/browseId")).and_then(Value::as_str);
     let mut dur = r.get("lengthText").map(text);
-    if dur.as_deref().map_or(true, str::is_empty) {
+    if dur.as_deref().is_none_or(str::is_empty) {
         let mut ov = Vec::new();
         find_all(r, "thumbnailOverlayTimeStatusRenderer", &mut ov);
         dur = ov.first().and_then(|o| o.get("text")).map(text);
@@ -547,51 +477,6 @@ fn parse_tile(t: &Value) -> Option<Value> {
         "viewsText": views, "dateText": date, "live": live,
         "channel": channel, "channelId": channel_id,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tile_parses() {
-        let t = json!({"tileRenderer": {
-            "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "dQw4w9WgXcQ",
-            "header": {"tileHeaderRenderer": {"thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {"text": {"simpleText": "3:33"}}}]}},
-            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "Bài hát"}, "lines": [
-                {"lineRenderer": {"items": [{"lineItemRenderer": {"text": {"runs": [{"text": "Kênh A", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}}]}}}]}},
-                {"lineRenderer": {"items": [{"lineItemRenderer": {"text": {"simpleText": "1,2 Tr lượt xem"}}}, {"lineItemRenderer": {"text": {"simpleText": "•"}}}, {"lineItemRenderer": {"text": {"simpleText": "3 năm trước"}}}]}}
-            ]}}
-        }, "nextContinuationData": {"continuation": "TOK"}});
-        let (items, cont) = collect(&json!({"contents": [t]}));
-        assert_eq!(cont.as_deref(), Some("TOK"));
-        assert_eq!(items.len(), 1);
-        let v = &items[0];
-        assert_eq!(v["id"], "dQw4w9WgXcQ");
-        assert_eq!(v["duration"], 213);
-        assert_eq!(v["channel"], "Kênh A");
-        assert_eq!(v["channelId"], "UCabcdefghijklmnopqrstuv");
-        assert_eq!(v["viewsText"], "1,2 Tr lượt xem");
-        assert_eq!(v["dateText"], "3 năm trước");
-    }
-
-    #[test]
-    fn params_channel() {
-        // "\x12\x18UCabcdefghijklmnopqrstuv" base64
-        let raw = b"\x12\x18UCabcdefghijklmnopqrstuv";
-        let enc = {
-            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-            let mut s = String::new();
-            for ch in raw.chunks(3) {
-                let n = ch.iter().enumerate().fold(0u32, |a, (i, b)| a | (*b as u32) << (16 - 8 * i));
-                for i in 0..=ch.len() {
-                    s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
-                }
-            }
-            s
-        };
-        assert_eq!(channel_id_from_params(&enc).as_deref(), Some("UCabcdefghijklmnopqrstuv"));
-    }
 }
 
 // ---------- Báo lịch sử xem về tài khoản (như Stream Tube: src/api/web/reporting.rs) ----------
@@ -764,4 +649,49 @@ pub async fn watch_progress(core: &Arc<Core>, id: &str, pos: f64, playing: bool,
         }
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_parses() {
+        let t = json!({"tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "dQw4w9WgXcQ",
+            "header": {"tileHeaderRenderer": {"thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {"text": {"simpleText": "3:33"}}}]}},
+            "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "Bài hát"}, "lines": [
+                {"lineRenderer": {"items": [{"lineItemRenderer": {"text": {"runs": [{"text": "Kênh A", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}}]}}}]}},
+                {"lineRenderer": {"items": [{"lineItemRenderer": {"text": {"simpleText": "1,2 Tr lượt xem"}}}, {"lineItemRenderer": {"text": {"simpleText": "•"}}}, {"lineItemRenderer": {"text": {"simpleText": "3 năm trước"}}}]}}
+            ]}}
+        }, "nextContinuationData": {"continuation": "TOK"}});
+        let (items, cont) = collect(&json!({"contents": [t]}));
+        assert_eq!(cont.as_deref(), Some("TOK"));
+        assert_eq!(items.len(), 1);
+        let v = &items[0];
+        assert_eq!(v["id"], "dQw4w9WgXcQ");
+        assert_eq!(v["duration"], 213);
+        assert_eq!(v["channel"], "Kênh A");
+        assert_eq!(v["channelId"], "UCabcdefghijklmnopqrstuv");
+        assert_eq!(v["viewsText"], "1,2 Tr lượt xem");
+        assert_eq!(v["dateText"], "3 năm trước");
+    }
+
+    #[test]
+    fn params_channel() {
+        // "\x12\x18UCabcdefghijklmnopqrstuv" base64
+        let raw = b"\x12\x18UCabcdefghijklmnopqrstuv";
+        let enc = {
+            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut s = String::new();
+            for ch in raw.chunks(3) {
+                let n = ch.iter().enumerate().fold(0u32, |a, (i, b)| a | (*b as u32) << (16 - 8 * i));
+                for i in 0..=ch.len() {
+                    s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                }
+            }
+            s
+        };
+        assert_eq!(channel_id_from_params(&enc).as_deref(), Some("UCabcdefghijklmnopqrstuv"));
+    }
 }

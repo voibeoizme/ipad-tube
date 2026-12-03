@@ -150,7 +150,7 @@ mod tests {
             let back = parse(&s).unwrap();
             assert_eq!(back.len(), 2, "{f}");
             assert_eq!(back[0].0, A);
-            assert_eq!(back[1].1.replace(" & ", " & "), if f == "csv" { "B & co" } else { "B & co" });
+            assert_eq!(back[1].1, "B & co");
         }
     }
 

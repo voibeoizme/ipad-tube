@@ -38,7 +38,9 @@ pub extern "C" fn tube_call(method: *const c_char, args_json: *const c_char) -> 
     to_c(out)
 }
 
+/// Con trỏ do `to_c` cấp, Swift trả lại đúng một lần.
 #[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn tube_free(s: *mut c_char) {
     if !s.is_null() {
         unsafe { drop(CString::from_raw(s)) };

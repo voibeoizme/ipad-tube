@@ -73,7 +73,6 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "channel" => channel(core, arg_str(a, "id"), arg_str(a, "tab")).await,
         "feed" => feed(core, arg_list(a, "ids")).await,
         "foryou" => for_you(core, a).await,
-        "shorts" => shorts(core, arg_list(a, "subs"), arg_list(a, "exclude"), a["page"].as_u64().unwrap_or(0)).await,
         "playlist" => playlist(core, arg_str(a, "id")).await,
         "video" => video(core, arg_str(a, "id")).await,
         "play" => {
@@ -404,7 +403,7 @@ async fn channel(core: &Arc<Core>, id: &str, tab: &str) -> Result<Value> {
         _ => ChannelVideoTab::Videos,
     };
     let c = q.channel_videos_tab(&id, t).await?;
-    let subs = match tokio::time::timeout(std::time::Duration::from_secs(6), crate::livechat::channel_subs(core, &c.id)).await {
+    let subs = match tokio::time::timeout(std::time::Duration::from_secs(6), crate::web::channel_subs(core, &c.id)).await {
         Ok(Ok(Some(n))) => Some(n),
         Ok(Err(e)) => {
             crate::tlog!("[kênh] không đọc được số người đăng ký: {e:#}");
@@ -590,51 +589,6 @@ async fn for_you(core: &Arc<Core>, a: &Value) -> Result<Value> {
     Ok(json!({"items": items}))
 }
 
-/// Shorts: lấy từ mục Shorts của các kênh theo dõi, thêm Shorts tìm được.
-async fn shorts(core: &Arc<Core>, subs: Vec<String>, exclude: Vec<String>, page: u64) -> Result<Value> {
-    // mỗi lần tải thêm tìm theo một từ khoá khác để có Shorts mới
-    const QUERIES: [&str; 8] = ["#shorts", "#shorts việt nam", "#shorts hài", "#shorts music", "#shorts gaming", "#shorts food", "#shorts funny", "#shorts trending"];
-    let query = QUERIES[(page as usize) % QUERIES.len()];
-    let exclude: HashSet<String> = exclude.into_iter().collect();
-    let from_subs = futures::stream::iter(subs.into_iter().take(12).map(|id| {
-        let core = core.clone();
-        async move {
-            match core.rp.query().channel_videos_tab(&id, ChannelVideoTab::Shorts).await {
-                Ok(c) => {
-                    let mut v = items_json(&c.content.items);
-                    v.truncate(6);
-                    for it in v.iter_mut() {
-                        it["channel"] = json!(c.name);
-                        it["channelId"] = json!(c.id);
-                        it["short"] = json!(true);
-                    }
-                    v
-                }
-                Err(_) => Vec::new(),
-            }
-        }
-    }))
-    .buffer_unordered(4)
-    .collect::<Vec<Vec<Value>>>();
-    let found = async {
-        let f = SearchFilter::new().length(Length::Short);
-        match core.rp.query().search_filter::<VideoItem, _>(query, &f).await {
-            Ok(r) => items_json(&r.items.items)
-                .into_iter()
-                .filter(|v| v["duration"].as_u64().map_or(true, |d| d <= 180))
-                .map(|mut v| {
-                    v["short"] = json!(true);
-                    v
-                })
-                .collect(),
-            Err(_) => Vec::new(),
-        }
-    };
-    let (mut lists, found) = tokio::join!(from_subs, found);
-    lists.push(found);
-    Ok(json!({"items": interleave(lists, &exclude, 100)}))
-}
-
 // ---------- Video ----------
 
 async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
@@ -661,7 +615,7 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
                 o[k] = v.clone();
             }
             // đủ kênh / lượt xem / thời gian cho video đề xuất
-            match tokio::time::timeout(std::time::Duration::from_secs(8), crate::livechat::related(core, id)).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(8), crate::web::related(core, id)).await {
                 Ok(Ok(list)) if !list.is_empty() => o["related"] = json!(list),
                 Ok(Err(e)) => crate::tlog!("[đề xuất] không đọc được trang xem: {e:#}"),
                 _ => {}
@@ -767,7 +721,7 @@ pub fn best_audio(p: &VideoPlayer) -> Option<u32> {
     let ok = |a: &&rustypipe::model::AudioStream| a.codec == AudioCodec::Mp4a && a.format == AudioFormat::M4a;
     p.audio_streams
         .iter()
-        .filter(|a| ok(a) && a.track.as_ref().map_or(true, |t| t.is_default))
+        .filter(|a| ok(a) && a.track.as_ref().is_none_or(|t| t.is_default))
         .max_by_key(|a| a.bitrate)
         .or_else(|| p.audio_streams.iter().filter(ok).max_by_key(|a| a.bitrate))
         .map(|a| a.itag)

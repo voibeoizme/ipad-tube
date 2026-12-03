@@ -106,6 +106,11 @@ extension UIImageView {
 
     /// Tải ảnh; nếu lỗi thì thử `fallback`.
     func setRemote(_ url: URL?, fallback: URL? = nil, done: ((Bool) -> Void)? = nil) {
+        // đang hiện đúng ảnh này rồi (ví dụ cập nhật lại ô): không xoá rồi vẽ lại
+        if url != nil, wanted == url, image != nil {
+            done?(true)
+            return
+        }
         wanted = url
         image = nil
         ImageLoader.shared.load(url) { [weak self] img in
@@ -162,16 +167,6 @@ enum Icons {
             let l = UIBezierPath()
             l.move(to: CGPoint(x: 8, y: 23)); l.addLine(to: CGPoint(x: 18, y: 23))
             l.lineWidth = 2; l.lineCapStyle = .round; l.stroke()
-        }
-    }
-
-    static func shorts() -> UIImage {
-        return draw { _ in
-            let p = UIBezierPath(roundedRect: CGRect(x: 7, y: 2.5, width: 12, height: 21), cornerRadius: 3)
-            p.lineWidth = 2; p.stroke()
-            let t = UIBezierPath()
-            t.move(to: CGPoint(x: 11, y: 9)); t.addLine(to: CGPoint(x: 16, y: 13)); t.addLine(to: CGPoint(x: 11, y: 17)); t.close()
-            t.fill()
         }
     }
 

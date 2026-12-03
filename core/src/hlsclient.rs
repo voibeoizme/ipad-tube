@@ -115,7 +115,7 @@ async fn call(core: &Core, id: &str, c: &Client, vd: &str) -> Result<Value> {
     }
     let r: Value = rq.json(&body).send().await?.json().await?;
     let status = r.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
-    if status != "OK" && status != "" {
+    if status != "OK" && !status.is_empty() {
         let reason = r.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(status);
         bail!("{}: {reason}", c.label);
     }

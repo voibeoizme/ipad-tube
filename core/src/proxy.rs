@@ -375,7 +375,7 @@ async fn pump(core: Arc<Core>, src: Src, mut first: Option<reqwest::Response>, s
                     Ok(r) => r,
                     std::result::Result::Err(e) => {
                         crate::tlog!("[proxy] bỏ cuộc tại byte {pos}: {e:#}");
-                        let _ = tx.send(std::result::Result::Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))).await;
+                        let _ = tx.send(std::result::Result::Err(std::io::Error::other(e.to_string()))).await;
                         return;
                     }
                 }
@@ -419,7 +419,7 @@ async fn pump(core: Arc<Core>, src: Src, mut first: Option<reqwest::Response>, s
         if pos == before {
             fails += 1;
             if fails > 6 {
-                let _ = tx.send(std::result::Result::Err(std::io::Error::new(std::io::ErrorKind::Other, "hết lượt thử"))).await;
+                let _ = tx.send(std::result::Result::Err(std::io::Error::other("hết lượt thử"))).await;
                 return;
             }
             backoff(fails).await;
@@ -549,7 +549,7 @@ pub fn rewrite_master(text: &str, base: &Url, id: &str, q: u32) -> String {
         let (w, h) = res.split_once('x').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0))).unwrap_or((0, 0));
         api::quality(w, h)
     };
-    let avc = |l: &str| attr(l, "CODECS").map_or(true, |c| c.contains("avc1"));
+    let avc = |l: &str| attr(l, "CODECS").is_none_or(|c| c.contains("avc1"));
     let fps = |l: &str| attr(l, "FRAME-RATE").and_then(|f| f.parse::<f64>().ok()).unwrap_or(30.0);
     let bw = |l: &str| attr(l, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
     let any_avc = variants.iter().any(|v| avc(&v.0));
@@ -724,7 +724,10 @@ async fn dash_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ
 }
 
 /// URL của một luồng theo itag (hình hoặc tiếng).
-fn stream_url(p: &VideoPlayer, itag: u32) -> Option<(String, Option<(u64, u64)>, Option<(u64, u64)>)> {
+/// (url, khoảng byte init, khoảng byte index)
+type StreamUrl = (String, Option<(u64, u64)>, Option<(u64, u64)>);
+
+fn stream_url(p: &VideoPlayer, itag: u32) -> Option<StreamUrl> {
     let r = |x: &Option<std::ops::Range<u32>>| x.as_ref().map(|r| (r.start as u64, r.end as u64));
     if let Some(v) = p.video_only_streams.iter().chain(p.video_streams.iter()).find(|v| v.itag == itag) {
         return Some((v.url.clone(), r(&v.init_range), r(&v.index_range)));
@@ -863,7 +866,7 @@ async fn cavatar(State(core): S, Path(id): Path<String>) -> R {
     if !ok {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     }
-    let Some(u) = crate::livechat::channel_avatar(&core, &id).await? else {
+    let Some(u) = crate::web::channel_avatar(&core, &id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let resp = fetch_img(&core, &u).await?;

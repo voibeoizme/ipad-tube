@@ -37,6 +37,7 @@ pub mod dash;
 pub mod hlsclient;
 pub mod downloads;
 pub mod livechat;
+pub mod web;
 pub mod ffi;
 pub mod proxy;
 pub mod services;
@@ -55,6 +56,8 @@ pub struct Core {
     pub rp: RustyPipe,
     pub http: reqwest::Client,
     pub port: u16,
+    /// Thư mục lưu dữ liệu của lõi.
+    pub storage_dir: String,
     /// Thông tin luồng video theo id (hết hạn sau vài giờ).
     pub players: tokio::sync::Mutex<HashMap<String, (Arc<VideoPlayer>, Instant)>>,
     /// Khoá theo video để không lấy thông tin luồng nhiều lần cùng lúc.
@@ -132,6 +135,7 @@ pub fn init(storage_dir: &str) -> Result<u16> {
             rp,
             http,
             port,
+            storage_dir: storage_dir.clone(),
             players: Default::default(),
             player_locks: Default::default(),
             playlists: Default::default(),

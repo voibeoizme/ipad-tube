@@ -102,7 +102,7 @@ pub fn pick(p: &VideoPlayer, q: u32) -> Option<(Vec<&VideoStream>, &AudioStream)
     let audio = p
         .audio_streams
         .iter()
-        .filter(|a| dash_ok_a(a) && a.track.as_ref().map_or(true, |t| t.is_default))
+        .filter(|a| dash_ok_a(a) && a.track.as_ref().is_none_or(|t| t.is_default))
         .max_by_key(|a| a.bitrate)
         .or_else(|| p.audio_streams.iter().filter(|a| dash_ok_a(a)).max_by_key(|a| a.bitrate))?;
     let mut vids: Vec<&VideoStream> =
