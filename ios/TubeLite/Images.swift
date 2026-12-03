@@ -1,29 +1,99 @@
 import UIKit
 
 /// Tải ảnh (qua proxy nội bộ) và giữ trong bộ nhớ.
+/// - Ảnh kênh (/cavatar) đi đường riêng: lần đầu phải hỏi YouTube nên chậm,
+///   không được chiếm chỗ của ảnh thu nhỏ.
+/// - Cùng một ảnh đang tải thì gộp lại; lỗi thì thử lại một lần.
+/// - Giải mã ảnh ở luồng nền để cuộn không bị giật trên iPad cũ.
 final class ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSURL, UIImage>()
     private let session: URLSession
+    private let avatarSession: URLSession
+    private var waiting: [URL: [(UIImage?) -> Void]] = [:]
+    private let lock = NSLock()
+    private let decodeQueue = DispatchQueue(label: "tube.decode", qos: .userInitiated, attributes: .concurrent)
 
     init() {
         cache.countLimit = 400
-        let cfg = URLSessionConfiguration.default
-        cfg.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 120 << 20, diskPath: "thumbs")
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
-        cfg.httpMaximumConnectionsPerHost = 6
-        session = URLSession(configuration: cfg)
+        cache.totalCostLimit = 60 << 20
+        let urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 150 << 20, diskPath: "thumbs")
+        func make(_ conns: Int) -> URLSession {
+            let cfg = URLSessionConfiguration.default
+            cfg.urlCache = urlCache
+            cfg.requestCachePolicy = .returnCacheDataElseLoad
+            cfg.httpMaximumConnectionsPerHost = conns
+            cfg.timeoutIntervalForRequest = 25
+            return URLSession(configuration: cfg)
+        }
+        session = make(8)
+        avatarSession = make(4)
     }
 
     func load(_ url: URL?, done: @escaping (UIImage?) -> Void) {
         guard let url = url else { done(nil); return }
         if let img = cache.object(forKey: url as NSURL) { done(img); return }
-        session.dataTask(with: url) { [weak self] data, _, _ in
-            var img: UIImage?
-            if let data = data { img = UIImage(data: data) }
-            if let img = img { self?.cache.setObject(img, forKey: url as NSURL) }
-            DispatchQueue.main.async { done(img) }
+        lock.lock()
+        if waiting[url] != nil {
+            waiting[url]!.append(done)
+            lock.unlock()
+            return
+        }
+        waiting[url] = [done]
+        lock.unlock()
+        fetch(url, attempt: 0)
+    }
+
+    private func fetch(_ url: URL, attempt: Int) {
+        let s = url.path.hasPrefix("/cavatar") ? avatarSession : session
+        s.dataTask(with: url) { [weak self] data, resp, _ in
+            guard let self = self else { return }
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data = data, status == 200 || status == 0 && !data.isEmpty else {
+                // 404 là thật sự không có ảnh; lỗi khác thì thử lại một lần
+                if attempt == 0 && status != 404 {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) { self.fetch(url, attempt: 1) }
+                } else {
+                    self.finish(url, nil)
+                }
+                return
+            }
+            self.decodeQueue.async {
+                let img = ImageLoader.decode(data)
+                if let img = img {
+                    let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+                    self.cache.setObject(img, forKey: url as NSURL, cost: cost)
+                }
+                self.finish(url, img)
+            }
         }.resume()
+    }
+
+    private func finish(_ url: URL, _ img: UIImage?) {
+        lock.lock()
+        let list = waiting.removeValue(forKey: url) ?? []
+        lock.unlock()
+        DispatchQueue.main.async { list.forEach { $0(img) } }
+    }
+
+    /// Giải mã sẵn (và thu nhỏ ảnh quá lớn) để lúc hiện lên không phải giải mã trên luồng chính.
+    private static func decode(_ data: Data) -> UIImage? {
+        guard let src = UIImage(data: data)?.cgImage else { return nil }
+        let maxSide: CGFloat = 1280
+        var w = CGFloat(src.width), h = CGFloat(src.height)
+        if max(w, h) > maxSide {
+            let k = maxSide / max(w, h)
+            w = (w * k).rounded()
+            h = (h * k).rounded()
+        }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: Int(w), height: Int(h), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return UIImage(cgImage: src) }
+        ctx.interpolationQuality = .medium
+        ctx.draw(src, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let out = ctx.makeImage() else { return UIImage(cgImage: src) }
+        return UIImage(cgImage: out)
     }
 }
 

@@ -163,7 +163,18 @@ pub fn call(method: &str, args: &str) -> String {
     };
     let args: serde_json::Value = serde_json::from_str(args).unwrap_or(serde_json::Value::Null);
     let method = method.to_string();
-    let res = runtime().block_on(async move { api::dispatch(&core, &method, &args).await });
+    // Không để màn hình chờ mãi: quá 40 giây thì báo lỗi (có nút thử lại).
+    // Trừ các việc vốn lâu: tải về, chờ đăng nhập, gộp nhiều kênh.
+    let long = matches!(method.as_str(), "download" | "auth_poll" | "feed" | "import");
+    let res = runtime().block_on(async move {
+        if long {
+            return api::dispatch(&core, &method, &args).await;
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(40), api::dispatch(&core, &method, &args)).await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow::anyhow!("Mạng chậm quá, thử lại nhé")),
+        }
+    });
     match res {
         Ok(v) => serde_json::json!({ "ok": v }).to_string(),
         Err(e) => serde_json::json!({ "error": api::friendly_error(&e) }).to_string(),

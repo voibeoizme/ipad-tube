@@ -448,7 +448,7 @@ async fn thumb(State(core): S, Path(id): Path<String>, Query(q): Query<ThumbQ>) 
         Some("max") => "maxresdefault",
         _ => "mqdefault",
     };
-    let resp = fetch(&core, &format!("https://i.ytimg.com/vi/{id}/{size}.jpg"), None, None).await?;
+    let resp = fetch_img(&core, &format!("https://i.ytimg.com/vi/{id}/{size}.jpg")).await?;
     Ok(pass(resp, None, "public, max-age=86400"))
 }
 
@@ -457,9 +457,23 @@ struct UQ {
     u: String,
 }
 
+/// Ảnh: tối đa 10 giây mỗi lần, thử lại một lần nếu lỗi mạng hoặc lỗi 5xx.
+async fn fetch_img(core: &Core, url: &str) -> Result<reqwest::Response> {
+    let mut last = None;
+    for _ in 0..2 {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), core.http.get(url).send()).await {
+            Ok(Ok(r)) if !r.status().is_server_error() => return Ok(r),
+            Ok(Ok(r)) => last = Some(anyhow::anyhow!("ảnh: {}", r.status())),
+            Ok(std::result::Result::Err(e)) => last = Some(e.into()),
+            std::result::Result::Err(_) => last = Some(anyhow::anyhow!("ảnh: quá thời gian")),
+        }
+    }
+    std::result::Result::Err(last.unwrap())
+}
+
 async fn img(State(core): S, Query(q): Query<UQ>) -> R {
     let u = parse_allowed(&q.u)?;
-    let resp = fetch(&core, u.as_str(), None, None).await?;
+    let resp = fetch_img(&core, u.as_str()).await?;
     Ok(pass(resp, None, "public, max-age=86400"))
 }
 
@@ -852,7 +866,7 @@ async fn cavatar(State(core): S, Path(id): Path<String>) -> R {
     let Some(u) = crate::livechat::channel_avatar(&core, &id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let resp = fetch(&core, &u, None, None).await?;
+    let resp = fetch_img(&core, &u).await?;
     if !resp.status().is_success() {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }

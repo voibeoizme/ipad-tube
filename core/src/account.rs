@@ -146,7 +146,7 @@ async fn fix_owners(core: &Core, items: &mut [Value]) {
             .http
             .get("https://www.youtube.com/oembed")
             .query(&[("url", format!("https://www.youtube.com/watch?v={id}")), ("format", "json".into())])
-            .timeout(std::time::Duration::from_secs(6))
+            .timeout(std::time::Duration::from_secs(4))
             .send()
             .await
             .ok()?
@@ -169,54 +169,32 @@ async fn fix_owners(core: &Core, items: &mut [Value]) {
             m.insert(id, (name, handle));
         }
     }
-    let m = OWNERS.lock().unwrap();
-    let Some(m) = m.as_ref() else { return };
-    for v in items.iter_mut() {
-        let Some((name, handle)) = v["id"].as_str().and_then(|id| m.get(id)) else { continue };
-        let differs = v["channel"].as_str() != Some(name.as_str());
-        if differs {
-            v["channel"] = json!(name);
-        }
-        if !handle.is_empty() && (differs || !v["channelId"].is_string()) {
-            v["channelId"] = json!(handle);
+    {
+        let g = OWNERS.lock().unwrap();
+        if let Some(m) = g.as_ref() {
+            for v in items.iter_mut() {
+                let Some((name, handle)) = v["id"].as_str().and_then(|id| m.get(id)) else { continue };
+                let differs = v["channel"].as_str() != Some(name.as_str());
+                if differs {
+                    v["channel"] = json!(name);
+                }
+                if !handle.is_empty() && (differs || !v["channelId"].is_string()) {
+                    v["channelId"] = json!(handle);
+                }
+            }
         }
     }
-    drop(m);
     fill_avatars(core, items).await;
 }
 
-/// Thẻ của giao diện TV không kèm ảnh kênh: tìm ảnh theo mã kênh, như Stream Tube
-/// (auth.rs: fill_avatars). Kết quả được nhớ nên chỉ chậm ở lần đầu.
-async fn fill_avatars(core: &Core, items: &mut [Value]) {
-    let mut ids: Vec<String> = Vec::new();
-    for v in items.iter() {
-        if v["avatar"].is_string() {
-            continue;
-        }
-        if let Some(c) = v["channelId"].as_str() {
-            if !ids.iter().any(|x| x == c) {
-                ids.push(c.to_string());
-            }
-        }
-    }
-    let jobs = ids.iter().map(|id| async move {
-        let a = tokio::time::timeout(std::time::Duration::from_secs(8), crate::livechat::channel_avatar(core, id)).await;
-        match a {
-            Ok(Ok(a)) => a.map(|a| (id.clone(), a)),
-            Ok(Err(e)) => {
-                crate::tlog!("[ảnh kênh] {id}: {e:#}");
-                None
-            }
-            Err(_) => None,
-        }
-    });
-    let found: std::collections::HashMap<String, String> =
-        futures::future::join_all(jobs).await.into_iter().flatten().collect();
+/// Thẻ của giao diện TV không kèm ảnh kênh. Chỉ điền ảnh đã biết (không chờ mạng,
+/// để danh sách hiện ngay); ảnh chưa biết thì ô video tự hỏi /cavatar.
+async fn fill_avatars(_core: &Core, items: &mut [Value]) {
     for v in items.iter_mut() {
         if v["avatar"].is_string() {
             continue;
         }
-        if let Some(a) = v["channelId"].as_str().and_then(|c| found.get(c)) {
+        if let Some(a) = v["channelId"].as_str().and_then(crate::livechat::cached_avatar) {
             v["avatar"] = json!(a);
         }
     }

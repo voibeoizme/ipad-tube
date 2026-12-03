@@ -237,6 +237,11 @@ mod tests {
     }
 }
 
+/// Ảnh kênh đã biết (không gọi mạng).
+pub fn cached_avatar(id: &str) -> Option<String> {
+    AVATARS.lock().unwrap().as_ref()?.get(id).cloned().flatten()
+}
+
 static AVATARS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
 
 /// Ảnh đại diện của kênh (mã UC… hoặc @handle), nhớ lại sau lần đầu.
