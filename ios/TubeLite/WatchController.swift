@@ -23,6 +23,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private let retryButton = UIButton(type: .system)
     private let skipButton = UIButton(type: .custom)
     private let segBar = SegmentBar()
+    /// Dòng tên chương đang xem (bấm để mở danh sách chương), như YouTube.
+    private let chapterLine = UIButton(type: .custom)
 
     private let scroll = UIScrollView()
     private let stack = UIStackView()
@@ -135,6 +137,15 @@ final class WatchController: UIViewController, UITextViewDelegate {
         skipButton.addTarget(self, action: #selector(skipTapped), for: .touchUpInside)
         view.addSubview(skipButton)
         view.addSubview(segBar)
+        segBar.onSeek = { [weak self] t in self?.seek(to: t) }
+        chapterLine.contentHorizontalAlignment = .left
+        chapterLine.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        chapterLine.setTitleColor(Theme.text, for: .normal)
+        chapterLine.titleLabel?.lineBreakMode = .byTruncatingTail
+        chapterLine.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        chapterLine.addTarget(self, action: #selector(showChapters), for: .touchUpInside)
+        chapterLine.isHidden = true
+        view.addSubview(chapterLine)
 
         scroll.alwaysBounceVertical = true
         scroll.indicatorStyle = Theme.dark ? .white : .black
@@ -309,9 +320,14 @@ final class WatchController: UIViewController, UITextViewDelegate {
         retryButton.center = CGPoint(x: pf.width / 2, y: overlayLabel.frame.maxY + 22)
         skipButton.sizeToFit()
         skipButton.frame.origin = CGPoint(x: pf.maxX - skipButton.bounds.width - 14, y: pf.maxY - skipButton.bounds.height - 60)
-        let barH: CGFloat = segBar.isHidden ? 0 : 4
+        let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
         segBar.frame = CGRect(x: 0, y: pf.maxY, width: b.width, height: barH)
-        scroll.frame = CGRect(x: 0, y: pf.maxY + barH, width: b.width, height: b.height - pf.maxY - barH)
+        var y = segBar.isHidden ? pf.maxY : segBar.frame.maxY
+        if !chapterLine.isHidden {
+            chapterLine.frame = CGRect(x: 0, y: y, width: b.width, height: 30)
+            y += 30
+        }
+        scroll.frame = CGRect(x: 0, y: y, width: b.width, height: b.height - y)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -344,6 +360,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
         skipButton.isHidden = true
         segBar.segments = []
         segBar.chapters = []
+        segBar.chapterTitles = []
+        chapterLine.isHidden = true
         segBar.duration = v.duration ?? 0
         if let s = start {
             resumeAt = s
@@ -386,13 +404,16 @@ final class WatchController: UIViewController, UITextViewDelegate {
                 return (c["title"] as? String ?? "", t)
             }
             self.segBar.chapters = self.chapters.map { $0.t }
+            self.segBar.chapterTitles = self.chapters.map { $0.title }
+            self.chapterLine.isHidden = self.chapters.isEmpty
+            self.view.setNeedsLayout()
             self.renderInfo()
             self.updateButtons()
         }
     }
 
     private func loadSponsor() {
-        guard Library.shared.sbEnabled else { segBar.isHidden = true; return }
+        guard Library.shared.sbEnabled else { return }
         let id = video.id
         let cats = Library.sbDefaults.keys.filter { Library.shared.sbMode($0) != "off" }
         Core.shared.call("sponsor", ["id": id, "categories": Array(cats)]) { [weak self] r in
@@ -691,6 +712,13 @@ final class WatchController: UIViewController, UITextViewDelegate {
         lastTick = t
         if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
+        if let r = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
+            segBar.buffered = (r.start + r.duration).seconds
+        }
+        if !chapterLine.isHidden, let title = segBar.chapterTitle(at: t) {
+            let text = "•  \(title)  ›"
+            if chapterLine.title(for: .normal) != text { chapterLine.setTitle(text, for: .normal) }
+        }
         var mute = false
         var ask: [String: Any]?
         for s in segments {

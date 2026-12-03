@@ -178,38 +178,124 @@ final class StreamLoader {
     }
 }
 
-/// Thanh mỏng dưới trình phát: các đoạn SponsorBlock và chương, kèm vị trí đang xem.
+/// Thanh tua kiểu YouTube dưới trình phát: phần đã xem màu đỏ, phần đã tải màu xám,
+/// các chương cách nhau bằng khe nhỏ, đoạn SponsorBlock tô màu. Chạm hoặc kéo để tua;
+/// khi kéo hiện bong bóng tên chương và thời gian.
 final class SegmentBar: UIView {
     var duration: Double = 0 { didSet { setNeedsDisplay() } }
     var segments: [[String: Any]] = [] { didSet { setNeedsDisplay() } }
     var chapters: [Double] = [] { didSet { setNeedsDisplay() } }
-    var position: Double = 0 { didSet { if abs(position - oldValue) > 0.5 { setNeedsDisplay() } } }
+    var chapterTitles: [String] = []
+    var position: Double = 0 { didSet { if !dragging && abs(position - oldValue) > 0.2 { setNeedsDisplay() } } }
+    var buffered: Double = 0 { didSet { if abs(buffered - oldValue) > 1 { setNeedsDisplay() } } }
+    var onSeek: ((Double) -> Void)?
+    /// Vùng chạm cao hơn thanh vẽ để dễ bấm trên iPad.
+    static let height: CGFloat = 26
+
+    private var dragging = false
+    private var dragT: Double = 0
+    private let bubble = PaddedLabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
         contentMode = .redraw
+        bubble.inset = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        bubble.numberOfLines = 2
+        bubble.textAlignment = .center
+        bubble.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        bubble.textColor = .white
+        bubble.backgroundColor = UIColor(white: 0.1, alpha: 0.9)
+        bubble.layer.cornerRadius = 8
+        bubble.clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func chapterTitle(at t: Double) -> String? {
+        guard !chapters.isEmpty, chapters.count == chapterTitles.count else { return nil }
+        var i = -1
+        for (k, c) in chapters.enumerated() where c <= t + 0.01 { i = k }
+        return i >= 0 ? chapterTitles[i] : nil
+    }
+
+    private var trackY: CGFloat { return 9 }
+
     override func draw(_ rect: CGRect) {
         guard duration > 0 else { return }
-        let w = bounds.width, h = bounds.height
-        Theme.card.setFill()
-        UIRectFill(bounds)
-        Theme.accent.withAlphaComponent(0.55).setFill()
-        UIRectFill(CGRect(x: 0, y: 0, width: w * CGFloat(min(1, position / duration)), height: h))
+        let w = bounds.width
+        let th: CGFloat = dragging ? 5 : 3
+        let y = trackY - th / 2
+        let pos = dragging ? dragT : position
+        func x(_ t: Double) -> CGFloat { return w * CGFloat(max(0, min(1, t / duration))) }
+        Theme.sub.withAlphaComponent(0.35).setFill()
+        UIRectFill(CGRect(x: 0, y: y, width: w, height: th))
+        Theme.sub.withAlphaComponent(0.6).setFill()
+        UIRectFill(CGRect(x: 0, y: y, width: x(max(buffered, pos)), height: th))
+        Theme.accent.setFill()
+        UIRectFill(CGRect(x: 0, y: y, width: x(pos), height: th))
         for s in segments {
             guard let a = (s["start"] as? NSNumber)?.doubleValue, let b = (s["end"] as? NSNumber)?.doubleValue else { continue }
             (UIColor(css: s["color"] as? String) ?? .green).setFill()
-            let x = w * CGFloat(a / duration)
-            let ww = max(2, w * CGFloat((b - a) / duration))
-            UIRectFill(CGRect(x: x, y: 0, width: ww, height: h))
+            UIRectFill(CGRect(x: x(a), y: y, width: max(2, x(b) - x(a)), height: th))
         }
-        Theme.bg.setFill()
+        // khe giữa các chương
+        let ctx = UIGraphicsGetCurrentContext()
+        ctx?.setBlendMode(.clear)
         for c in chapters where c > 0 {
-            UIRectFill(CGRect(x: w * CGFloat(c / duration) - 1, y: 0, width: 2, height: h))
+            ctx?.fill(CGRect(x: x(c) - 1, y: y - 1, width: 2, height: th + 2))
         }
+        ctx?.setBlendMode(.normal)
+        // núm tròn
+        let r: CGFloat = dragging ? 8 : 6
+        Theme.accent.setFill()
+        UIBezierPath(ovalIn: CGRect(x: x(pos) - r, y: trackY - r, width: r * 2, height: r * 2)).fill()
+    }
+
+    private func time(at p: CGPoint) -> Double {
+        guard bounds.width > 0 else { return 0 }
+        return duration * Double(max(0, min(1, p.x / bounds.width)))
+    }
+
+    private func showBubble() {
+        guard let sv = superview else { return }
+        if bubble.superview !== sv { sv.addSubview(bubble) }
+        let title = chapterTitle(at: dragT)
+        bubble.text = (title.map { $0 + "\n" } ?? "") + Fmt.duration(dragT)
+        let s = bubble.sizeThatFits(CGSize(width: 280, height: 60))
+        let cx = frame.minX + bounds.width * CGFloat(dragT / max(duration, 1))
+        let bx = max(8, min(sv.bounds.width - s.width - 8, cx - s.width / 2))
+        bubble.frame = CGRect(x: bx, y: frame.minY - s.height - 6, width: min(s.width, 280), height: s.height)
+        bubble.isHidden = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard duration > 0, let t = touches.first else { return }
+        dragging = true
+        dragT = time(at: t.location(in: self))
+        showBubble()
+        setNeedsDisplay()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard dragging, let t = touches.first else { return }
+        dragT = time(at: t.location(in: self))
+        showBubble()
+        setNeedsDisplay()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard dragging else { return }
+        dragging = false
+        bubble.isHidden = true
+        position = dragT
+        setNeedsDisplay()
+        onSeek?(dragT)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        dragging = false
+        bubble.isHidden = true
+        setNeedsDisplay()
     }
 }
