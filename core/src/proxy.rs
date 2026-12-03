@@ -501,10 +501,13 @@ fn enc(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
-/// Lọc master playlist: chỉ giữ biến thể H.264 không vượt quá q, cao nhất đứng đầu.
+/// Như `select_master` của Stream Tube: chỉ giữ MỘT biến thể (H.264 cao nhất không quá q,
+/// ưu tiên 30 fps vì iPad Air 1 giải mã 60 fps rất nặng) và đúng một luồng tiếng của nó.
+/// AVPlayer không tự nhảy giữa các biến thể nên không bị đứng hình, quay về đầu.
 pub fn rewrite_master(text: &str, base: &Url, id: &str, q: u32) -> String {
     let mut header = Vec::new();
-    let mut variants: Vec<(u32, bool, String, String)> = Vec::new();
+    let mut medias: Vec<String> = Vec::new();
+    let mut variants: Vec<(String, String)> = Vec::new();
     let mut pending: Option<String> = None;
     for line in text.lines() {
         let line = line.trim();
@@ -513,53 +516,63 @@ pub fn rewrite_master(text: &str, base: &Url, id: &str, q: u32) -> String {
         }
         if let Some(inf) = pending.take() {
             if !line.starts_with('#') {
-                let res = attr(&inf, "RESOLUTION").unwrap_or("");
-                let (w, h) = res.split_once('x').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0))).unwrap_or((0, 0));
-                let avc = attr(&inf, "CODECS").map_or(true, |c| c.contains("avc1"));
-                let uri = format!("/hlsm/{id}?u={}", enc(&abs(base, line)));
-                variants.push((api::quality(w, h), avc, inf, uri));
+                variants.push((inf, line.to_string()));
                 continue;
             }
-            pending = Some(inf);
         }
         if line.starts_with("#EXT-X-STREAM-INF") {
             pending = Some(line.to_string());
         } else if line.starts_with("#EXT-X-I-FRAME-STREAM-INF") {
-            // bỏ qua: không cần cho việc phát
         } else if line.starts_with("#EXT-X-MEDIA") {
-            header.push(rewrite_uri_attr(line, |u| format!("/hlsm/{id}?u={}", enc(&abs(base, u)))));
+            medias.push(line.to_string());
         } else if line.starts_with('#') {
             header.push(line.to_string());
         }
     }
-    let any_avc = variants.iter().any(|v| v.1);
-    let mut keep: Vec<_> = variants.iter().filter(|v| (v.1 || !any_avc) && v.0 <= q).collect();
-    if keep.is_empty() {
-        if let Some(min) = variants.iter().filter(|v| v.1 || !any_avc).min_by_key(|v| v.0) {
-            keep.push(min);
-        }
-    }
-    // Cùng độ phân giải (và cùng nhóm tiếng): chỉ giữ bản ít khung hình nhất.
-    // iPad Air 1 giải mã 60 fps rất nặng, dễ nóng máy rồi giật, đen hình.
-    let fps = |v: &(u32, bool, String, String)| attr(&v.2, "FRAME-RATE").and_then(|f| f.parse::<f64>().ok()).unwrap_or(30.0);
-    let group = |v: &(u32, bool, String, String)| attr(&v.2, "AUDIO").unwrap_or("").to_string();
-    let mut best: Vec<&(u32, bool, String, String)> = Vec::new();
-    for v in keep {
-        match best.iter_mut().find(|b| b.0 == v.0 && group(b) == group(v)) {
-            Some(b) if fps(v) < fps(b) => *b = v,
-            Some(_) => {}
-            None => best.push(v),
-        }
-    }
-    let mut keep = best;
-    keep.sort_by_key(|v| std::cmp::Reverse(v.0));
+    let class = |l: &str| {
+        let res = attr(l, "RESOLUTION").unwrap_or("");
+        let (w, h) = res.split_once('x').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0))).unwrap_or((0, 0));
+        api::quality(w, h)
+    };
+    let avc = |l: &str| attr(l, "CODECS").map_or(true, |c| c.contains("avc1"));
+    let fps = |l: &str| attr(l, "FRAME-RATE").and_then(|f| f.parse::<f64>().ok()).unwrap_or(30.0);
+    let bw = |l: &str| attr(l, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0);
+    let any_avc = variants.iter().any(|v| avc(&v.0));
+    let usable: Vec<&(String, String)> = variants.iter().filter(|v| avc(&v.0) || !any_avc).collect();
+    let fits: Vec<&&(String, String)> = usable.iter().filter(|v| class(&v.0) <= q).collect();
+    let chosen = if fits.is_empty() {
+        usable.iter().min_by_key(|v| (class(&v.0), bw(&v.0))).copied()
+    } else {
+        fits.into_iter()
+            .max_by_key(|v| (class(&v.0), fps(&v.0) <= 31.0, std::cmp::Reverse(bw(&v.0))))
+            .copied()
+    };
     let mut out = header.join("\n");
-    for v in keep {
+    let Some((inf, uri)) = chosen else {
         out.push('\n');
-        out.push_str(&v.2);
-        out.push('\n');
-        out.push_str(&v.3);
+        return out;
+    };
+    if let Some(group) = attr(inf, "AUDIO") {
+        let in_group: Vec<&String> = medias
+            .iter()
+            .filter(|m| attr(m, "TYPE") == Some("AUDIO") && attr(m, "GROUP-ID") == Some(group))
+            .collect();
+        let audio = in_group
+            .iter()
+            .find(|m| m.contains("acont=original") || m.contains("acont%3Doriginal"))
+            .or_else(|| in_group.iter().find(|m| attr(m, "DEFAULT") == Some("YES")))
+            .or_else(|| in_group.first());
+        if let Some(m) = audio {
+            // chỉ còn một luồng tiếng: đặt làm mặc định
+            let m = m.replace("DEFAULT=NO", "DEFAULT=YES").replace("AUTOSELECT=NO", "AUTOSELECT=YES");
+            out.push('\n');
+            out.push_str(&rewrite_uri_attr(&m, |u| format!("/hlsm/{id}?u={}", enc(&abs(base, u)))));
+        }
     }
+    out.push('\n');
+    out.push_str(inf);
+    out.push('\n');
+    out.push_str(&format!("/hlsm/{id}?u={}", enc(&abs(base, uri))));
     out.push('\n');
     out
 }
@@ -596,9 +609,9 @@ async fn hls_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ>
     let mut text = None;
     let mut src = String::new();
     for attempt in 0..2 {
-        let p = api::player(&core, &id, attempt > 0).await?;
-        src = p.hls_manifest_url.clone().ok_or_else(|| anyhow!("video không có HLS"))?;
-        match playlist_text(&core, &src, Some(&ua(&core, &p))).await {
+        let m = crate::hlsclient::manifest(&core, &id, attempt > 0).await?;
+        src = m.url.clone();
+        match playlist_text(&core, &src, Some(m.ua)).await {
             Ok(t) => {
                 text = Some(t);
                 break;
@@ -608,25 +621,35 @@ async fn hls_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ>
         }
     }
     let text = text.ok_or_else(|| anyhow!("không tải được HLS"))?;
-    let p = api::player(&core, &id, false).await?;
     let base = Url::parse(&src).map_err(|e| anyhow!(e))?;
     let master = rewrite_master(&text, &base, &id, qq.q.unwrap_or(720));
-    Ok(m3u8(attach_subs(&master, &subtitle_media(&id, &p))))
+    let subs = match api::player(&core, &id, false).await {
+        Ok(p) => subtitle_media(&id, &p),
+        std::result::Result::Err(_) => String::new(),
+    };
+    Ok(m3u8(attach_subs(&master, &subs)))
+}
+
+/// UA khi tải danh sách/đoạn HLS: cùng UA với client đã lấy danh sách phát.
+async fn hls_ua(core: &Arc<Core>, id: &str) -> Option<String> {
+    if let Some(u) = crate::hlsclient::ua_for(id) {
+        return Some(u.to_string());
+    }
+    api::player(core, id, false).await.ok().map(|p| ua(core, &p))
 }
 
 async fn hls_media(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>) -> R {
     valid_id(&id)?;
     let u = parse_allowed(&q.u)?;
-    let p = api::player(&core, &id, false).await?;
-    let text = playlist_text(&core, u.as_str(), Some(&ua(&core, &p))).await.map_err(fetch_err)?;
+    let ua = hls_ua(&core, &id).await;
+    let text = playlist_text(&core, u.as_str(), ua.as_deref()).await.map_err(fetch_err)?;
     Ok(m3u8(rewrite_media(&text, &u, &id)))
 }
 
 async fn hls_seg(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>, h: HeaderMap) -> R {
     valid_id(&id)?;
     let u = parse_allowed(&q.u)?;
-    let p = api::player(&core, &id, false).await?;
-    let src = Src::Url { url: u.to_string(), ua: Some(ua(&core, &p)) };
+    let src = Src::Url { url: u.to_string(), ua: hls_ua(&core, &id).await };
     let range = parse_range(&h);
     let (a, b) = range.unwrap_or((0, None));
     let mut refreshed = false;
@@ -931,10 +954,19 @@ https://manifest.googlevideo.com/a/240/index.m3u8\n\
         let out = rewrite_master(txt, &base, "abcdefghijk", 720);
         assert!(!out.contains("1080"));
         assert!(!out.contains("vp09"));
-        let i720 = out.find("1280x720").unwrap();
-        let i240 = out.find("426x240").unwrap();
-        assert!(i720 < i240, "chất lượng cao nhất phải đứng đầu");
+        assert!(out.contains("1280x720") && !out.contains("426x240"), "chỉ giữ một biến thể");
         assert!(out.contains("/hlsm/abcdefghijk?u=https%3A%2F%2Fmanifest.googlevideo.com%2Fb%2F720%2Findex.m3u8"));
+    }
+
+    #[test]
+    fn master_one_audio() {
+        let txt = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",DEFAULT=NO,URI=\"/dub.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"vi\",DEFAULT=NO,URI=\"/orig/acont=original/x.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,CODECS=\"avc1.4d401f\",RESOLUTION=1280x720,AUDIO=\"a\"\n/v.m3u8\n";
+        let base = Url::parse("https://manifest.googlevideo.com/x").unwrap();
+        let out = rewrite_master(txt, &base, "abcdefghijk", 720);
+        assert!(out.contains("acont%3Doriginal") && !out.contains("dub.m3u8") && out.contains("DEFAULT=YES"));
     }
 
     #[test]

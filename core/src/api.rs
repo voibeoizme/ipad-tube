@@ -750,7 +750,26 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, aud
     if id.len() != 11 {
         bail!("Mã video không hợp lệ");
     }
-    let p = player(core, id, refresh).await?;
+    // Như Stream Tube: HLS của client visionOS (iOS dự phòng) là đường phát chính.
+    let hls = crate::hlsclient::manifest(core, id, refresh).await;
+    if let Err(e) = &hls {
+        crate::tlog!("[play] không lấy được HLS: {e:#}");
+    }
+    let p = match player(core, id, refresh).await {
+        Ok(p) => p,
+        Err(e) => {
+            let Ok(m) = hls else { return Err(e) };
+            crate::tlog!("[play] rustypipe lỗi ({e:#}), chỉ phát HLS");
+            return Ok(json!({
+                "sources": [
+                    {"kind": "hls", "url": core.local(&format!("/hls/{id}/master.m3u8?q={q}"))},
+                    {"kind": "direct", "url": m.url},
+                ],
+                "qualities": [144, 240, 360, 480, 720, 1080],
+                "duration": 0, "live": m.live, "client": m.client, "subtitles": [],
+            }));
+        }
+    };
     if p.drm.is_some() {
         bail!("Video có DRM (phim, nội dung trả phí), app không phát được");
     }
@@ -774,7 +793,7 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, aud
         }
     }
     let mut src: Vec<(&str, Value)> = Vec::new();
-    if p.hls_manifest_url.is_some() {
+    if hls.is_ok() || p.hls_manifest_url.is_some() {
         src.push(("hls", json!({"kind": "hls", "url": core.local(&format!("/hls/{id}/master.m3u8?q={q}"))})));
     }
     if dash::pick(&p, q).is_some() {
@@ -783,14 +802,16 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, aud
     if let Some(itag) = progressive(&p, q) {
         src.push(("mp4", json!({"kind": "mp4", "url": core.local(&format!("/raw/{id}/{itag}"))})));
     }
-    if let Some(h) = &p.hls_manifest_url {
+    if let Some(h) = hls.as_ref().ok().map(|m| m.url.clone()).or_else(|| p.hls_manifest_url.clone()) {
         src.push(("direct", json!({"kind": "direct", "url": h})));
     }
+    // Luồng tách (dash/mp4) của client iOS bị YouTube chặn ở các đoạn sau (cần PO token),
+    // nên luôn thử HLS trước, bất kể cách phát đã chọn.
     let order: &[&str] = match mode {
-        "dash" => &["dash", "hls", "mp4", "direct"],
-        "mp4" => &["mp4", "dash", "hls", "direct"],
+        "dash" => &["hls", "dash", "direct", "mp4"],
+        "mp4" => &["hls", "mp4", "direct", "dash"],
         "direct" => &["direct", "hls", "dash", "mp4"],
-        _ => &["hls", "dash", "mp4", "direct"],
+        _ => &["hls", "direct", "dash", "mp4"],
     };
     for k in order {
         if let Some((_, v)) = src.iter().find(|(kk, _)| kk == k) {
@@ -805,7 +826,7 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, aud
         "qualities": qualities,
         "duration": p.details.duration,
         "live": live,
-        "client": format!("{:?}", p.client_type),
+        "client": hls.as_ref().map(|m| m.client.to_string()).unwrap_or_else(|_| format!("{:?}", p.client_type)),
         "subtitles": p.subtitles.iter().map(|s| json!({"lang": s.lang, "name": s.lang_name, "auto": s.auto_generated})).collect::<Vec<_>>(),
     }))
 }

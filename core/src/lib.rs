@@ -34,6 +34,7 @@ macro_rules! tlog {
 pub mod account;
 pub mod api;
 pub mod dash;
+pub mod hlsclient;
 pub mod downloads;
 pub mod livechat;
 pub mod ffi;
