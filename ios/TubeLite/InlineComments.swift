@@ -95,9 +95,8 @@ final class InlineComments: UIStackView, UITextViewDelegate {
                 for c in items {
                     let row = CommentView(c)
                     row.body.delegate = self
-                    row.onReplies = { [weak self] in
-                        if let r = c["replies"] as? Int { self?.onReplies?(r, c) }
-                    }
+                    row.linkDelegate = self
+                    row.onLayout = { [weak self] in self?.onLayout?() }
                     self.list.addArrangedSubview(row)
                 }
                 if self.list.arrangedSubviews.isEmpty {
@@ -131,9 +130,21 @@ final class CommentView: UIView {
     let body = UITextView()
     let foot = UIButton(type: .custom)
     var onReplies: (() -> Void)?
+    var onLayout: (() -> Void)?
+    weak var linkDelegate: UITextViewDelegate?
+    /// Phản hồi mở ngay bên dưới bình luận (như YouTube), không mở trang mới.
+    private let replies = UIStackView()
+    private let moreReplies = UIButton(type: .custom)
+    private var replyPager: Int?
+    private var replyCount = 0
+    private var expanded = false
+    private var loadingReplies = false
+    private let indent: Bool
 
-    init(_ c: [String: Any]) {
+    init(_ c: [String: Any], indent: Bool = false) {
+        self.indent = indent
         super.init(frame: .zero)
+        replyPager = c["replies"] as? Int
         avatar.layer.cornerRadius = 18
         avatar.clipsToBounds = true
         avatar.contentMode = .scaleAspectFill
@@ -157,7 +168,8 @@ final class CommentView: UIView {
         var f: [String] = []
         if let l = (c["likes"] as? NSNumber)?.doubleValue, l > 0 { f.append("👍 \(Fmt.count(l))") }
         if c["hearted"] as? Bool == true { f.append("❤︎") }
-        let replies = (c["replyCount"] as? NSNumber)?.intValue ?? 0
+        let replies = indent ? 0 : (c["replyCount"] as? NSNumber)?.intValue ?? 0
+        replyCount = replies
         foot.titleLabel?.font = UIFont.systemFont(ofSize: 13)
         foot.setTitleColor(Theme.sub, for: .normal)
         foot.contentHorizontalAlignment = .left
@@ -165,22 +177,33 @@ final class CommentView: UIView {
         if replies > 0 {
             text += (text.isEmpty ? "" : "   ")
             let a = NSMutableAttributedString(string: text, attributes: [.foregroundColor: Theme.sub, .font: UIFont.systemFont(ofSize: 13)])
-            a.append(NSAttributedString(string: "\(replies) phản hồi ›", attributes: [.foregroundColor: UIColor(hex: 0x3ea6ff), .font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
+            a.append(NSAttributedString(string: "▾ \(replies) phản hồi", attributes: [.foregroundColor: UIColor(hex: 0x3ea6ff), .font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
             foot.setAttributedTitle(a, for: .normal)
             foot.addTarget(self, action: #selector(repliesTap), for: .touchUpInside)
         } else {
             foot.setTitle(text, for: .normal)
             foot.isUserInteractionEnabled = false
         }
-        for v in [avatar, head, body, foot] as [UIView] {
+        self.replies.axis = .vertical
+        self.replies.spacing = 0
+        self.replies.isHidden = true
+        moreReplies.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        moreReplies.setTitleColor(UIColor(hex: 0x3ea6ff), for: .normal)
+        moreReplies.contentHorizontalAlignment = .left
+        moreReplies.setTitle("↳ Hiện thêm phản hồi", for: .normal)
+        moreReplies.addTarget(self, action: #selector(loadReplies), for: .touchUpInside)
+        moreReplies.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        for v in [avatar, head, body, foot, self.replies] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
+        let size: CGFloat = indent ? 26 : 36
+        avatar.layer.cornerRadius = size / 2
         NSLayoutConstraint.activate([
             avatar.leadingAnchor.constraint(equalTo: leadingAnchor),
             avatar.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            avatar.widthAnchor.constraint(equalToConstant: 36),
-            avatar.heightAnchor.constraint(equalToConstant: 36),
+            avatar.widthAnchor.constraint(equalToConstant: size),
+            avatar.heightAnchor.constraint(equalToConstant: size),
             head.topAnchor.constraint(equalTo: avatar.topAnchor),
             head.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 12),
             head.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -191,11 +214,58 @@ final class CommentView: UIView {
             foot.leadingAnchor.constraint(equalTo: head.leadingAnchor),
             foot.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             foot.heightAnchor.constraint(equalToConstant: f.isEmpty && replies == 0 ? 4 : 30),
-            foot.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            self.replies.topAnchor.constraint(equalTo: foot.bottomAnchor),
+            self.replies.leadingAnchor.constraint(equalTo: head.leadingAnchor),
+            self.replies.trailingAnchor.constraint(equalTo: trailingAnchor),
+            self.replies.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func repliesTap() { onReplies?() }
+    private func setFoot(_ open: Bool) {
+        guard let a = foot.attributedTitle(for: .normal)?.mutableCopy() as? NSMutableAttributedString else { return }
+        let old = open ? "▾ \(replyCount) phản hồi" : "▴ \(replyCount) phản hồi"
+        let new = open ? "▴ \(replyCount) phản hồi" : "▾ \(replyCount) phản hồi"
+        let r = (a.string as NSString).range(of: old)
+        if r.location != NSNotFound { a.replaceCharacters(in: r, with: new) }
+        foot.setAttributedTitle(a, for: .normal)
+    }
+
+    @objc private func repliesTap() {
+        expanded.toggle()
+        setFoot(expanded)
+        replies.isHidden = !expanded
+        if expanded && replies.arrangedSubviews.isEmpty { loadReplies() }
+        onLayout?()
+    }
+
+    @objc private func loadReplies() {
+        guard let p = replyPager, !loadingReplies else { return }
+        loadingReplies = true
+        moreReplies.setTitle("Đang tải…", for: .normal)
+        Core.shared.call("more", ["pager": p]) { [weak self] r in
+            guard let self = self else { return }
+            self.loadingReplies = false
+            self.moreReplies.removeFromSuperview()
+            switch r {
+            case .success(let v):
+                let d = v as? [String: Any] ?? [:]
+                self.replyPager = d["pager"] as? Int
+                for c in d["items"] as? [[String: Any]] ?? [] {
+                    let row = CommentView(c, indent: true)
+                    row.body.delegate = self.linkDelegate
+                    self.replies.addArrangedSubview(row)
+                }
+                if self.replyPager != nil {
+                    self.moreReplies.setTitle("↳ Hiện thêm phản hồi", for: .normal)
+                    self.replies.addArrangedSubview(self.moreReplies)
+                }
+            case .failure(let e):
+                self.moreReplies.setTitle("Lỗi: \(e.message) — thử lại", for: .normal)
+                self.replies.addArrangedSubview(self.moreReplies)
+            }
+            self.onLayout?()
+        }
+    }
 }
