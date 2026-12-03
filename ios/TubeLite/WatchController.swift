@@ -64,6 +64,10 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private var timeObs: Any?
     private var stallTimer: Timer?
     private var stallSeconds = 0
+    private var stalled = 0
+    private var lastBuffered = 0.0
+    /// Vị trí đang xem gần nhất (cập nhật 0,4 giây một lần, kể cả khi tua)
+    private var lastPos = 0.0
     private var fastObs: Any?
     private var lastSave: Double = 0
     private var descExpanded = false
@@ -253,6 +257,10 @@ final class WatchController: UIViewController, UITextViewDelegate {
         loader.onFail = { [weak self] m in self?.setOverlay("Không phát được: \(m)", busy: false, retry: true) }
         loader.onInfo = { [weak self] d in self?.gotPlayInfo(d) }
         loader.onReady = { [weak self] in self?.ready() }
+        loader.onMidwayFail = { [weak self] in
+            self?.rememberPosition()
+            self?.setOverlay("Đang nối lại…")
+        }
         timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
             self?.saveProgress(force: false)
         }
@@ -322,6 +330,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         saveProgress(force: true)
         video = v
         liked = false
+        lastPos = 0
         title = v.title
         details = [:]
         related = []
@@ -634,6 +643,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     private func setOverlay(_ text: String?, busy: Bool = true, retry: Bool = false) {
         overlay.isHidden = text == nil
+        // lúc chỉ đang tải: vẫn bấm được thanh tua, nút dừng của trình phát
+        overlay.isUserInteractionEnabled = retry
         overlayLabel.text = text
         if busy { overlaySpinner.startAnimating() } else { overlaySpinner.stopAnimating() }
         retryButton.isHidden = !retry
@@ -674,6 +685,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
     /// Chạy mỗi 0,4 giây: SponsorBlock và thanh vị trí.
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
+        if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
         var mute = false
         var ask: [String: Any]?
@@ -735,29 +747,61 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     @objc private func failedMidway(_ n: Notification) {
         guard let item = n.object as? AVPlayerItem, item === player.currentItem else { return }
-        let t = player.currentTime().seconds
-        if t.isFinite && t > 1 { resumeAt = t }
         NSLog("tube: lỗi giữa chừng: %@", (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "")
-        setOverlay("Đang nối lại…")
+        // Trình nạp tự xử lý khi mục phát chuyển sang "failed"; ở đây chỉ lo trường hợp còn lại.
+        if item.status != .failed { recoverHere("Đang nối lại…") }
+    }
+
+    /// Vị trí để phát tiếp sau khi nạp lại: chỗ đang xem gần nhất (kể cả chỗ vừa tua tới).
+    private func rememberPosition() {
+        let t = player.currentTime().seconds
+        let pos = lastPos > 1 ? lastPos : (t.isFinite ? t : 0)
+        if pos > 1 { resumeAt = pos }
+    }
+
+    private func recoverHere(_ text: String) {
+        rememberPosition()
+        stallSeconds = 0
+        setOverlay(text)
         loader.recover()
     }
 
-    /// Mỗi giây: nếu video đứng chờ tải quá lâu thì nạp lại tại chỗ đang xem.
+    /// Cuối phần đã tải của đoạn đang phát (giây).
+    private func bufferedEnd(_ item: AVPlayerItem) -> Double {
+        let t = player.currentTime().seconds
+        var end = 0.0
+        for v in item.loadedTimeRanges {
+            let r = v.timeRangeValue
+            let a = r.start.seconds, b = (r.start + r.duration).seconds
+            if t >= a - 1 && t <= b + 1 { end = max(end, b) }
+        }
+        return end
+    }
+
+    /// Mỗi giây. Khi video chờ tải: nếu dữ liệu vẫn về (phần đã tải dài thêm) thì cứ đợi,
+    /// kể cả lúc vừa tua tới chỗ chưa tải. Chỉ khi 30 giây không nhận thêm gì mới nạp lại,
+    /// và nạp lại đúng chỗ đang xem.
     private func watchdog() {
         guard let item = player.currentItem, item.status == .readyToPlay else { stallSeconds = 0; return }
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate && !item.isPlaybackLikelyToKeepUp {
-            stallSeconds += 1
-            if stallSeconds == 4 { setOverlay("Đang tải…") }
-            if stallSeconds >= 15 {
-                stallSeconds = 0
-                let t = player.currentTime().seconds
-                if t.isFinite && t > 1 { resumeAt = t }
-                setOverlay("Mạng chậm, đang nối lại…")
-                loader.recover()
+            let end = bufferedEnd(item)
+            if end > lastBuffered + 0.1 {
+                stallSeconds = 0 // vẫn đang nhận dữ liệu
+            } else {
+                stallSeconds += 1
+            }
+            lastBuffered = end
+            stalled += 1
+            if stalled == 3 { setOverlay("Đang tải…") }
+            if stallSeconds >= 30 {
+                stalled = 0
+                recoverHere("Mạng chậm, đang nối lại…")
             }
         } else {
-            if stallSeconds >= 4 { setOverlay(nil) }
+            if stalled >= 3 && overlayLabel.text == "Đang tải…" { setOverlay(nil) }
+            stalled = 0
             stallSeconds = 0
+            lastBuffered = 0
         }
     }
 

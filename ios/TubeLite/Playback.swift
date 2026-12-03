@@ -10,6 +10,8 @@ final class StreamLoader {
     var onReady: (() -> Void)?
     /// Mọi nguồn đều lỗi
     var onFail: ((String) -> Void)?
+    /// Đang phát thì mục phát hỏng (trước khi nạp lại tại chỗ)
+    var onMidwayFail: (() -> Void)?
     /// Kết quả của "play" (chất lượng, thời lượng, phụ đề…)
     var onInfo: (([String: Any]) -> Void)?
 
@@ -134,17 +136,25 @@ final class StreamLoader {
 
     private func play(_ item: AVPlayerItem) {
         let t = token
+        var wasReady = false
         statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             DispatchQueue.main.async {
                 guard let self = self, t == self.token, it === self.player.currentItem else { return }
                 switch it.status {
                 case .readyToPlay:
+                    wasReady = true
                     self.timer?.invalidate()
                     self.onStatus?(nil)
                     self.onReady?()
                 case .failed:
                     NSLog("tube: nguồn lỗi %@", it.error?.localizedDescription ?? "")
-                    self.next()
+                    if wasReady {
+                        // đã phát được rồi mới hỏng: nạp lại cùng nguồn tại chỗ đang xem
+                        self.onMidwayFail?()
+                        self.recover()
+                    } else {
+                        self.next()
+                    }
                 default:
                     break
                 }
