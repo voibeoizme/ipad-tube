@@ -24,6 +24,9 @@ final class ShortsController: UIViewController, UICollectionViewDataSource, UICo
         collection.delegate = self
         collection.register(ShortCell.self, forCellWithReuseIdentifier: "s")
         collection.contentInsetAdjustmentBehavior = .never
+        collection.alwaysBounceVertical = true
+        collection.decelerationRate = .fast
+        if #available(iOS 10.0, *) { collection.isPrefetchingEnabled = false }
         view.addSubview(collection)
         spinner.hidesWhenStopped = true
         view.addSubview(spinner)
@@ -113,6 +116,36 @@ final class ShortsController: UIViewController, UICollectionViewDataSource, UICo
     }
 
     func scrollViewDidEndDecelerating(_ s: UIScrollView) { settle() }
+    func scrollViewDidEndScrollingAnimation(_ s: UIScrollView) { settle() }
+    func scrollViewDidEndDragging(_ s: UIScrollView, willDecelerate d: Bool) { if !d { settle() } }
+
+    func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt ip: IndexPath) {
+        if ip.item >= items.count - 3 { loadMore() }
+    }
+
+    private var loadingMore = false
+    private var page = 0
+
+    /// Gần hết danh sách: tải thêm loạt Shorts mới để lướt tiếp.
+    private func loadMore() {
+        guard !loadingMore, !items.isEmpty else { return }
+        loadingMore = true
+        let lib = Library.shared
+        let seen = items.map { $0.id } + lib.history.filter { $0.progress > 0.8 }.map { $0.video.id }
+        page += 1
+        Core.shared.call("shorts", ["subs": lib.subs.map { $0.id }.shuffled(), "exclude": seen, "page": page]) { [weak self] r in
+            guard let self = self else { return }
+            self.loadingMore = false
+            guard case .success(let v) = r else { return }
+            let d = v as? [String: Any] ?? [:]
+            let have = Set(self.items.map { $0.id })
+            let more = lib.filter(Video.list(d["items"]), allowShorts: true).filter { !have.contains($0.id) }
+            guard !more.isEmpty else { return }
+            let start = self.items.count
+            self.items += more
+            self.collection.insertItems(at: (start..<self.items.count).map { IndexPath(item: $0, section: 0) })
+        }
+    }
 
     private func settle() {
         guard collection.bounds.height > 0, !items.isEmpty else { return }

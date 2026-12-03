@@ -73,7 +73,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "channel" => channel(core, arg_str(a, "id"), arg_str(a, "tab")).await,
         "feed" => feed(core, arg_list(a, "ids")).await,
         "foryou" => for_you(core, a).await,
-        "shorts" => shorts(core, arg_list(a, "subs"), arg_list(a, "exclude")).await,
+        "shorts" => shorts(core, arg_list(a, "subs"), arg_list(a, "exclude"), a["page"].as_u64().unwrap_or(0)).await,
         "playlist" => playlist(core, arg_str(a, "id")).await,
         "video" => video(core, arg_str(a, "id")).await,
         "play" => {
@@ -573,7 +573,10 @@ async fn for_you(core: &Arc<Core>, a: &Value) -> Result<Value> {
 }
 
 /// Shorts: lấy từ mục Shorts của các kênh theo dõi, thêm Shorts tìm được.
-async fn shorts(core: &Arc<Core>, subs: Vec<String>, exclude: Vec<String>) -> Result<Value> {
+async fn shorts(core: &Arc<Core>, subs: Vec<String>, exclude: Vec<String>, page: u64) -> Result<Value> {
+    // mỗi lần tải thêm tìm theo một từ khoá khác để có Shorts mới
+    const QUERIES: [&str; 8] = ["#shorts", "#shorts việt nam", "#shorts hài", "#shorts music", "#shorts gaming", "#shorts food", "#shorts funny", "#shorts trending"];
+    let query = QUERIES[(page as usize) % QUERIES.len()];
     let exclude: HashSet<String> = exclude.into_iter().collect();
     let from_subs = futures::stream::iter(subs.into_iter().take(12).map(|id| {
         let core = core.clone();
@@ -597,7 +600,7 @@ async fn shorts(core: &Arc<Core>, subs: Vec<String>, exclude: Vec<String>) -> Re
     .collect::<Vec<Vec<Value>>>();
     let found = async {
         let f = SearchFilter::new().length(Length::Short);
-        match core.rp.query().search_filter::<VideoItem, _>("#shorts", &f).await {
+        match core.rp.query().search_filter::<VideoItem, _>(query, &f).await {
             Ok(r) => items_json(&r.items.items)
                 .into_iter()
                 .filter(|v| v["duration"].as_u64().map_or(true, |d| d <= 180))

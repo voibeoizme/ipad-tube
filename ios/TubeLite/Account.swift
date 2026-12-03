@@ -40,6 +40,31 @@ final class Account {
         ud.set(name, forKey: "account.name")
         ud.set(avatar, forKey: "account.avatar")
         if changed { NotificationCenter.default.post(name: .accountChanged, object: nil) }
+        if on && !synced { syncChannels() }
+    }
+
+    private var synced = false
+
+    /// Tự lấy danh sách kênh đăng ký của tài khoản vào mục Kênh đăng ký (mỗi lần mở app).
+    func syncChannels(done: ((Result<(added: Int, total: Int), CoreError>) -> Void)? = nil) {
+        synced = true
+        Core.shared.call("my_channels") { r in
+            switch r {
+            case .success(let v):
+                let list = (v as? [[String: Any]] ?? []).compactMap { d -> Channel? in
+                    guard let id = d["id"] as? String else { return nil }
+                    return Channel(id: id, name: d["title"] as? String ?? "Kênh", avatar: d["avatar"] as? String)
+                }
+                let n = Library.shared.addSubs(list)
+                if n > 0 { NotificationCenter.default.post(name: .libraryChanged, object: nil) }
+                Core.shared.log("[account] đồng bộ kênh: \(list.count) kênh, thêm \(n)")
+                done?(.success((n, list.count)))
+            case .failure(let e):
+                Core.shared.log("[account] đồng bộ kênh lỗi: \(e.message)")
+                self.synced = false
+                done?(.failure(e))
+            }
+        }
     }
 
     /// Mở màn hình tài khoản (đã đăng nhập) hoặc màn hình đăng nhập.
@@ -276,18 +301,11 @@ final class AccountController: UITableViewController {
 
     private func importChannels() {
         toast(self, "Đang lấy danh sách kênh…")
-        Core.shared.call("my_channels") { [weak self] r in
+        Account.shared.syncChannels { [weak self] r in
             guard let self = self else { return }
             switch r {
-            case .success(let v):
-                let list = (v as? [[String: Any]] ?? []).compactMap { d -> Channel? in
-                    guard let id = d["id"] as? String else { return nil }
-                    return Channel(id: id, name: d["title"] as? String ?? "Kênh", avatar: d["avatar"] as? String)
-                }
-                let n = Library.shared.addSubs(list)
-                toast(self, "Đã thêm \(n) kênh mới (tài khoản có \(list.count) kênh)")
-            case .failure(let e):
-                toast(self, "Lỗi: \(e.message)")
+            case .success(let x): toast(self, "Đã thêm \(x.added) kênh mới (tài khoản có \(x.total) kênh)")
+            case .failure(let e): toast(self, "Lỗi: \(e.message)")
             }
         }
     }

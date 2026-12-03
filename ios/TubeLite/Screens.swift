@@ -494,10 +494,34 @@ final class SubscriptionsController: UITableViewController {
         tableView.rowHeight = 64
         tableView.tableFooterView = UIView()
         Chrome.install(self, logo: false, extra: [editButtonItem])
+        let rc = UIRefreshControl()
+        rc.tintColor = Theme.sub
+        rc.addTarget(self, action: #selector(pullSync(_:)), for: .valueChanged)
+        refreshControl = rc
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .libraryChanged, object: nil)
     }
 
-    @objc private func changed() { tableView.reloadData() }
+    @objc private func changed() {
+        tableView.reloadData()
+        tableView.backgroundView = Library.shared.subs.isEmpty ? emptyLabel() : nil
+    }
+
+    /// Kéo xuống: lấy lại danh sách kênh từ tài khoản Google.
+    @objc private func pullSync(_ rc: UIRefreshControl) {
+        guard Account.shared.signedIn else {
+            rc.endRefreshing()
+            return
+        }
+        Account.shared.syncChannels { [weak self] r in
+            rc.endRefreshing()
+            guard let self = self else { return }
+            self.changed()
+            switch r {
+            case .success(let x): toast(self, x.added > 0 ? "Đã thêm \(x.added) kênh từ tài khoản" : "Đã cập nhật (\(x.total) kênh)")
+            case .failure(let e): toast(self, "Lỗi: \(e.message)")
+            }
+        }
+    }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -507,7 +531,9 @@ final class SubscriptionsController: UITableViewController {
 
     private func emptyLabel() -> UIView {
         let l = UILabel()
-        l.text = "Chưa theo dõi kênh nào.\nNhập danh sách kênh trong Thư viện › Cài đặt."
+        l.text = Account.shared.signedIn
+            ? "Đang lấy kênh đăng ký từ tài khoản…\nKéo xuống để thử lại."
+            : "Chưa theo dõi kênh nào.\nĐăng nhập (ảnh tài khoản góc trên) để tự lấy kênh đăng ký."
         l.numberOfLines = 0
         l.textColor = Theme.sub
         l.textAlignment = .center
