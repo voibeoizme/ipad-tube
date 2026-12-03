@@ -173,11 +173,51 @@ async fn fix_owners(core: &Core, items: &mut [Value]) {
     let Some(m) = m.as_ref() else { return };
     for v in items.iter_mut() {
         let Some((name, handle)) = v["id"].as_str().and_then(|id| m.get(id)) else { continue };
-        if v["channel"].as_str() != Some(name.as_str()) {
+        let differs = v["channel"].as_str() != Some(name.as_str());
+        if differs {
             v["channel"] = json!(name);
-            if !handle.is_empty() {
-                v["channelId"] = json!(handle);
+        }
+        if !handle.is_empty() && (differs || !v["channelId"].is_string()) {
+            v["channelId"] = json!(handle);
+        }
+    }
+    drop(m);
+    fill_avatars(core, items).await;
+}
+
+/// Thẻ của giao diện TV không kèm ảnh kênh: tìm ảnh theo mã kênh, như Stream Tube
+/// (auth.rs: fill_avatars). Kết quả được nhớ nên chỉ chậm ở lần đầu.
+async fn fill_avatars(core: &Core, items: &mut [Value]) {
+    let mut ids: Vec<String> = Vec::new();
+    for v in items.iter() {
+        if v["avatar"].is_string() {
+            continue;
+        }
+        if let Some(c) = v["channelId"].as_str() {
+            if !ids.iter().any(|x| x == c) {
+                ids.push(c.to_string());
             }
+        }
+    }
+    let jobs = ids.iter().map(|id| async move {
+        let a = tokio::time::timeout(std::time::Duration::from_secs(8), crate::livechat::channel_avatar(core, id)).await;
+        match a {
+            Ok(Ok(a)) => a.map(|a| (id.clone(), a)),
+            Ok(Err(e)) => {
+                crate::tlog!("[ảnh kênh] {id}: {e:#}");
+                None
+            }
+            Err(_) => None,
+        }
+    });
+    let found: std::collections::HashMap<String, String> =
+        futures::future::join_all(jobs).await.into_iter().flatten().collect();
+    for v in items.iter_mut() {
+        if v["avatar"].is_string() {
+            continue;
+        }
+        if let Some(a) = v["channelId"].as_str().and_then(|c| found.get(c)) {
+            v["avatar"] = json!(a);
         }
     }
 }

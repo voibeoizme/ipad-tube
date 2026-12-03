@@ -35,16 +35,17 @@ extension UIImageView {
     }
 
     /// Tải ảnh; nếu lỗi thì thử `fallback`.
-    func setRemote(_ url: URL?, fallback: URL? = nil) {
+    func setRemote(_ url: URL?, fallback: URL? = nil, done: ((Bool) -> Void)? = nil) {
         wanted = url
         image = nil
         ImageLoader.shared.load(url) { [weak self] img in
             guard let self = self, self.wanted == url else { return }
             if img == nil, let f = fallback {
-                self.setRemote(f)
+                self.setRemote(f, done: done)
                 return
             }
             self.image = img
+            done?(img != nil)
         }
     }
 }

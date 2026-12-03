@@ -84,12 +84,19 @@ final class VideoCell: UICollectionViewCell {
         initial.text = name.first.map { String($0).uppercased() }
         avatar.backgroundColor = VideoCell.color(for: v.channelId ?? name)
         avatar.image = nil
+        initial.isHidden = false
+        // có ảnh thì ẩn chữ cái (trước đây chữ cái vẫn đè lên ảnh)
+        let loaded: (Bool) -> Void = { [weak self] ok in
+            guard ok, let self = self else { return }
+            self.initial.isHidden = true
+            self.avatar.backgroundColor = .clear
+        }
         if showAvatar, !v.isChannel, let a = v.avatar, !a.isEmpty {
-            avatar.setRemote(Core.shared.imageURL(a))
+            avatar.setRemote(Core.shared.imageURL(a), done: loaded)
         } else if showAvatar, let c = v.channelId, !c.isEmpty,
-                  let enc = c.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
-            // mục từ tài khoản (giao diện TV) không kèm ảnh kênh: hỏi theo mã kênh
-            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"))
+                  let enc = c.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "@_-."))) {
+            // chưa có ảnh: hỏi theo mã kênh
+            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"), done: loaded)
         }
         avatar.isHidden = !showAvatar
         titleLabel.text = v.title
