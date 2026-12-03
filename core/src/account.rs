@@ -507,3 +507,175 @@ mod tests {
         assert_eq!(channel_id_from_params(&enc).as_deref(), Some("UCabcdefghijklmnopqrstuv"));
     }
 }
+
+// ---------- Báo lịch sử xem về tài khoản (như Stream Tube: src/api/web/reporting.rs) ----------
+//
+// Lấy player của client TV bằng tài khoản để có URL videostats, rồi gửi các "ping"
+// giống trình phát của YouTube: một ping playback lúc bắt đầu, rồi watchtime ở giây
+// 10, 20, 30 và sau đó mỗi 40 giây. YouTube dựa vào đó ghi video vào Lịch sử xem.
+
+struct Watch {
+    id: String,
+    playback: String,
+    watchtime: String,
+    cpn: String,
+    len: f64,
+    started: std::time::Instant,
+    last_ping: std::time::Instant,
+    last_cmt: f64,
+    pings: u32,
+}
+
+static WATCH: tokio::sync::Mutex<Option<Watch>> = tokio::sync::Mutex::const_new(None);
+
+fn cpn() -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
+    (0..16)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            A[(x % 64) as usize] as char
+        })
+        .collect()
+}
+
+impl Watch {
+    async fn ping(&self, core: &Core, base: &str, fields: &[(&str, String)]) -> Result<()> {
+        let base = base.replacen("https://s.youtube.com/", "https://www.youtube.com/", 1);
+        if !base.starts_with("https://www.youtube.com/") {
+            bail!("địa chỉ thống kê lạ");
+        }
+        let rt = self.started.elapsed().as_secs_f64();
+        let mut add: Vec<(&str, String)> = vec![
+            ("ver", "2".into()),
+            ("cpn", self.cpn.clone()),
+            ("c", "TVHTML5".into()),
+            ("cver", TV_VERSION.into()),
+            ("cplayer", "UNIPLAYER".into()),
+            ("cplatform", "TV".into()),
+            ("cos", "Tizen".into()),
+            ("cosver", "2.4.0".into()),
+            ("fs", "0".into()),
+            ("volume", "100".into()),
+            ("muted", "0".into()),
+            ("lact", "1200".into()),
+            ("len", format!("{:.3}", self.len)),
+            ("rt", format!("{rt:.3}")),
+        ];
+        add.extend(fields.iter().cloned());
+        let (path, query) = base.split_once('?').unwrap_or((&base, ""));
+        let mut pairs: Vec<(String, String)> = query
+            .split('&')
+            .filter(|kv| !kv.is_empty())
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        for (k, v) in add {
+            match pairs.iter_mut().find(|(pk, _)| pk == k) {
+                Some(p) => p.1 = v,
+                None => pairs.push((k.to_string(), v)),
+            }
+        }
+        let url = format!("{path}?{}", pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"));
+        let token = core.rp.user_auth_access_token().await?;
+        let r = core
+            .http
+            .get(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("User-Agent", TV_UA)
+            .header("Referer", format!("https://www.youtube.com/watch?v={}", self.id))
+            .header("Origin", "https://www.youtube.com")
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            bail!("YouTube trả về {}", r.status());
+        }
+        Ok(())
+    }
+
+    async fn report(&mut self, core: &Core, cmt: f64, playing: bool, last: bool) -> Result<()> {
+        let st = if cmt >= self.last_cmt && cmt - self.last_cmt < 120.0 { self.last_cmt } else { cmt };
+        let rtn = self.started.elapsed().as_secs_f64().max(1.0);
+        let mut f = vec![
+            ("cmt", format!("{cmt:.3}")),
+            ("st", format!("{st:.3}")),
+            ("et", format!("{cmt:.3}")),
+            ("state", if playing { "playing" } else { "paused" }.to_string()),
+            ("rtn", format!("{rtn:.0}")),
+            ("rti", format!("{rtn:.0}")),
+            ("idpj", "-1".into()),
+            ("ldpj", "-1".into()),
+        ];
+        if last {
+            f.push(("final", "1".into()));
+        }
+        self.last_ping = std::time::Instant::now();
+        let url = self.watchtime.clone();
+        self.ping(core, &url, &f).await?;
+        self.last_cmt = cmt;
+        self.pings += 1;
+        Ok(())
+    }
+
+    fn due(&self) -> bool {
+        let every = if self.pings < 3 { 10 } else { 40 };
+        self.last_ping.elapsed() >= std::time::Duration::from_secs(every)
+    }
+}
+
+/// Bắt đầu xem `id` ở `pos` giây: báo YouTube (chỉ khi đã đăng nhập).
+pub async fn watch_start(core: &Arc<Core>, id: &str, pos: f64, len: f64) -> Result<Value> {
+    let mut g = WATCH.lock().await;
+    if let Some(mut w) = g.take() {
+        let c = w.last_cmt;
+        let _ = w.report(core, c, false, true).await;
+    }
+    if !signed_in(core) || id.len() != 11 {
+        return Ok(json!({"reporting": false}));
+    }
+    let r = tv_call(core, "player", json!({ "videoId": id, "contentCheckOk": true, "racyCheckOk": true })).await?;
+    let url = |k: &str| r.pointer(&format!("/playbackTracking/{k}/baseUrl")).and_then(Value::as_str).map(str::to_string);
+    let (Some(playback), Some(watchtime)) = (url("videostatsPlaybackUrl"), url("videostatsWatchtimeUrl")) else {
+        crate::tlog!("[lịch sử] player TV không có playbackTracking");
+        return Ok(json!({"reporting": false}));
+    };
+    let len = r
+        .pointer("/videoDetails/lengthSeconds")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|l| *l > 0.0)
+        .unwrap_or(len);
+    let now = std::time::Instant::now();
+    let w = Watch { id: id.to_string(), playback, watchtime, cpn: cpn(), len, started: now, last_ping: now, last_cmt: pos, pings: 0 };
+    let pb = w.playback.clone();
+    w.ping(core, &pb, &[("cmt", format!("{pos:.3}")), ("rtn", "0".into()), ("state", "playing".into())]).await?;
+    crate::tlog!("[lịch sử] đã báo bắt đầu xem {id}");
+    *g = Some(w);
+    Ok(json!({"reporting": true}))
+}
+
+/// Tiến độ xem (gọi vài giây một lần). `stop`: rời video (báo lần cuối).
+pub async fn watch_progress(core: &Arc<Core>, id: &str, pos: f64, playing: bool, stop: bool) -> Result<Value> {
+    let mut g = WATCH.lock().await;
+    let Some(w) = g.as_mut().filter(|w| w.id == id) else { return Ok(Value::Null) };
+    if stop {
+        let mut w = g.take().unwrap();
+        w.report(core, pos, false, true).await?;
+        return Ok(Value::Null);
+    }
+    // vừa tua: bắt đầu đoạn mới, không tính phần nhảy qua
+    if (pos - w.last_cmt).abs() > 60.0 || pos < w.last_cmt {
+        w.last_cmt = pos;
+    }
+    if w.due() {
+        if let Err(e) = w.report(core, pos, playing, false).await {
+            crate::tlog!("[lịch sử] lỗi báo tiến độ: {e:#}");
+        }
+    }
+    Ok(Value::Null)
+}

@@ -170,4 +170,72 @@ enum Icons {
             t.fill()
         }
     }
+
+    static func play() -> UIImage {
+        return draw(36) { _ in
+            let t = UIBezierPath()
+            t.move(to: CGPoint(x: 11, y: 7)); t.addLine(to: CGPoint(x: 29, y: 18)); t.addLine(to: CGPoint(x: 11, y: 29)); t.close()
+            t.fill()
+        }
+    }
+
+    static func pause() -> UIImage {
+        return draw(36) { _ in
+            UIBezierPath(roundedRect: CGRect(x: 9, y: 7, width: 6, height: 22), cornerRadius: 1.5).fill()
+            UIBezierPath(roundedRect: CGRect(x: 21, y: 7, width: 6, height: 22), cornerRadius: 1.5).fill()
+        }
+    }
+
+    static func next() -> UIImage {
+        return draw(30) { _ in
+            let t = UIBezierPath()
+            t.move(to: CGPoint(x: 6, y: 7)); t.addLine(to: CGPoint(x: 20, y: 15)); t.addLine(to: CGPoint(x: 6, y: 23)); t.close()
+            t.fill()
+            UIBezierPath(rect: CGRect(x: 21, y: 7, width: 3, height: 16)).fill()
+        }
+    }
+
+    static func prev() -> UIImage {
+        return draw(30) { _ in
+            let t = UIBezierPath()
+            t.move(to: CGPoint(x: 24, y: 7)); t.addLine(to: CGPoint(x: 10, y: 15)); t.addLine(to: CGPoint(x: 24, y: 23)); t.close()
+            t.fill()
+            UIBezierPath(rect: CGRect(x: 6, y: 7, width: 3, height: 16)).fill()
+        }
+    }
+
+    static func fullscreen() -> UIImage {
+        return draw(26) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 4, y: 10)); p.addLine(to: CGPoint(x: 4, y: 4)); p.addLine(to: CGPoint(x: 10, y: 4))
+            p.move(to: CGPoint(x: 16, y: 4)); p.addLine(to: CGPoint(x: 22, y: 4)); p.addLine(to: CGPoint(x: 22, y: 10))
+            p.move(to: CGPoint(x: 22, y: 16)); p.addLine(to: CGPoint(x: 22, y: 22)); p.addLine(to: CGPoint(x: 16, y: 22))
+            p.move(to: CGPoint(x: 10, y: 22)); p.addLine(to: CGPoint(x: 4, y: 22)); p.addLine(to: CGPoint(x: 4, y: 16))
+            p.lineWidth = 2.4; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func exitFullscreen() -> UIImage {
+        return draw(26) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 4, y: 10)); p.addLine(to: CGPoint(x: 10, y: 10)); p.addLine(to: CGPoint(x: 10, y: 4))
+            p.move(to: CGPoint(x: 16, y: 4)); p.addLine(to: CGPoint(x: 16, y: 10)); p.addLine(to: CGPoint(x: 22, y: 10))
+            p.move(to: CGPoint(x: 22, y: 16)); p.addLine(to: CGPoint(x: 16, y: 16)); p.addLine(to: CGPoint(x: 16, y: 22))
+            p.move(to: CGPoint(x: 10, y: 22)); p.addLine(to: CGPoint(x: 10, y: 16)); p.addLine(to: CGPoint(x: 4, y: 16))
+            p.lineWidth = 2.4; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func cc() -> UIImage {
+        let r = UIGraphicsImageRenderer(size: CGSize(width: 26, height: 26))
+        return r.image { _ in
+            UIColor.black.setStroke()
+            let box = UIBezierPath(roundedRect: CGRect(x: 2.5, y: 5.5, width: 21, height: 15), cornerRadius: 3)
+            box.lineWidth = 2; box.stroke()
+            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 9, weight: .heavy), .foregroundColor: UIColor.black]
+            let s = NSAttributedString(string: "CC", attributes: attrs)
+            let sz = s.size()
+            s.draw(at: CGPoint(x: 13 - sz.width / 2, y: 13 - sz.height / 2))
+        }.withRenderingMode(.alwaysTemplate)
+    }
 }

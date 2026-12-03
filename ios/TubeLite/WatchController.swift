@@ -13,10 +13,16 @@ final class WatchController: UIViewController, UITextViewDelegate {
     var audioOnly = Library.shared.audioOnly
     private var loop = false
 
-    private let playerVC = AVPlayerViewController()
     private let player = AVPlayer()
+    private lazy var playerView = PlayerView(player: player)
     private lazy var loader = StreamLoader(player: player)
-    private let poster = UIImageView()
+    private var poster: UIImageView { return playerView.poster }
+    /// Toàn màn hình (bấm nút ở góc trình phát).
+    private var isFull = false
+    /// Video đã báo "bắt đầu xem" về tài khoản YouTube (để ghi Lịch sử xem).
+    private var reportedId: String?
+    /// Nơi neo bảng chọn (nút cài đặt trên trình phát khi mở từ đó).
+    private var sheetAnchor: UIView?
     private let overlay = UIView()
     private let overlaySpinner = UIActivityIndicatorView(style: .whiteLarge)
     private let overlayLabel = UILabel()
@@ -100,19 +106,19 @@ final class WatchController: UIViewController, UITextViewDelegate {
         super.viewDidLoad()
         view.backgroundColor = Theme.bg
         navigationItem.largeTitleDisplayMode = .never
+        extendedLayoutIncludesOpaqueBars = true
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "•••", style: .plain, target: self, action: #selector(moreMenu(_:)))
 
-        playerVC.player = player
-        playerVC.view.backgroundColor = .black
-        addChild(playerVC)
-        view.addSubview(playerVC.view)
-        playerVC.didMove(toParent: self)
-        poster.contentMode = .scaleAspectFit
-        poster.isHidden = true
-        if let ov = playerVC.contentOverlayView {
-            poster.frame = ov.bounds
-            poster.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            ov.addSubview(poster)
+        view.addSubview(playerView)
+        playerView.onSeek = { [weak self] t in self?.seek(to: t, scrollTop: false) }
+        playerView.onPlayPause = { [weak self] in self?.togglePlay() }
+        playerView.onNext = { [weak self] in self?.playNext() }
+        playerView.onPrev = { [weak self] in self?.playPrev() }
+        playerView.onFullscreen = { [weak self] in self?.toggleFull() }
+        playerView.onSettings = { [weak self] v in self?.playerSettings(from: v) }
+        playerView.onControlsChanged = { [weak self] shown in
+            guard let self = self, self.isFull else { return }
+            UIView.animate(withDuration: 0.2) { self.segBar.alpha = shown ? 1 : 0 }
         }
 
         overlay.backgroundColor = UIColor(white: 0, alpha: 0.55)
@@ -275,6 +281,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         }
         timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
             self?.saveProgress(force: false)
+            self?.reportProgress(stop: false)
         }
         fastObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.4, preferredTimescale: 10), queue: .main) { [weak self] t in
             self?.tick(t.seconds)
@@ -309,8 +316,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
         let bottom = view.safeAreaInsets.bottom
         var ph = round(b.width * 9 / 16)
         if b.width > b.height { ph = min(ph, (b.height - top - bottom) * 0.72) }
-        let pf = CGRect(x: 0, y: top, width: b.width, height: ph)
-        playerVC.view.frame = pf
+        let pf = isFull ? b : CGRect(x: 0, y: top, width: b.width, height: ph)
+        playerView.frame = pf
         overlay.frame = pf
         overlaySpinner.center = CGPoint(x: pf.width / 2, y: pf.height / 2 - 20)
         let lw = min(pf.width - 40, 520)
@@ -321,6 +328,18 @@ final class WatchController: UIViewController, UITextViewDelegate {
         skipButton.sizeToFit()
         skipButton.frame.origin = CGPoint(x: pf.maxX - skipButton.bounds.width - 14, y: pf.maxY - skipButton.bounds.height - 60)
         let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
+        if isFull {
+            let inset = max(bottom, 12)
+            segBar.frame = CGRect(x: 20, y: pf.maxY - inset - barH, width: b.width - 40, height: barH)
+            playerView.bottomInset = inset + barH
+            scroll.isHidden = true
+            chapterLine.alpha = 0
+            return
+        }
+        scroll.isHidden = false
+        chapterLine.alpha = 1
+        segBar.alpha = 1
+        playerView.bottomInset = 0
         segBar.frame = CGRect(x: 0, y: pf.maxY, width: b.width, height: barH)
         var y = segBar.isHidden ? pf.maxY : segBar.frame.maxY
         if !chapterLine.isHidden {
@@ -336,7 +355,15 @@ final class WatchController: UIViewController, UITextViewDelegate {
         if !isMovingFromParent, presentedViewController == nil, navigationController?.topViewController !== self {
             player.pause()
         }
+        if isFull {
+            isFull = false
+            playerView.isFullscreen = false
+            navigationController?.setNavigationBarHidden(false, animated: animated)
+            tabBarController?.tabBar.isHidden = false
+            UIApplication.shared.isStatusBarHidden = false
+        }
         if isMovingFromParent {
+            reportProgress(stop: true)
             saveProgress(force: true)
             player.pause()
             loader.cancel()
@@ -349,10 +376,12 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     private func load(_ v: Video, start: Double?) {
         saveProgress(force: true)
+        reportProgress(stop: true)
         video = v
         liked = false
         lastPos = 0
         title = v.title
+        playerView.title = v.title
         details = [:]
         related = []
         chapters = []
@@ -666,10 +695,88 @@ final class WatchController: UIViewController, UITextViewDelegate {
         startPlayback()
     }
 
-    private func seek(to t: Double) {
+    private func seek(to t: Double, scrollTop: Bool = true) {
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
         if player.rate == 0 { player.playImmediately(atRate: speed) }
-        scroll.setContentOffset(.zero, animated: true)
+        if scrollTop { scroll.setContentOffset(.zero, animated: true) }
+        segBar.position = t
+        playerView.update(time: t, duration: segBar.duration)
+    }
+
+    // MARK: Trình phát riêng
+
+    private func togglePlay() {
+        if player.rate > 0 {
+            player.pause()
+            playerView.showControls(autoHide: false)
+        } else if player.currentItem != nil {
+            player.playImmediately(atRate: speed)
+            playerView.showControls()
+        } else {
+            startPlayback()
+        }
+        playerView.update(time: player.currentTime().seconds, duration: segBar.duration)
+    }
+
+    private func playNext() {
+        if queueIndex + 1 < queue.count {
+            queueIndex += 1
+            switchTo(queue[queueIndex])
+        } else if let r = related.first(where: { Library.shared.position(of: $0.id) == nil }) ?? related.first {
+            switchTo(r)
+        }
+    }
+
+    private func playPrev() {
+        if queueIndex > 0 && player.currentTime().seconds < 5 {
+            queueIndex -= 1
+            switchTo(queue[queueIndex])
+        } else {
+            seek(to: 0, scrollTop: false)
+        }
+    }
+
+    private func toggleFull() {
+        isFull.toggle()
+        playerView.isFullscreen = isFull
+        navigationController?.setNavigationBarHidden(isFull, animated: true)
+        tabBarController?.tabBar.isHidden = isFull
+        UIApplication.shared.isStatusBarHidden = isFull
+        if !isFull { segBar.alpha = 1 }
+        UIView.animate(withDuration: 0.25) {
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        }
+    }
+
+
+    private func playerSettings(from v: UIView) {
+        let a = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        a.addAction(UIAlertAction(title: "Chất lượng · \(quality)p", style: .default) { [weak self] _ in
+            self?.sheetAnchor = v
+            self?.chooseQuality()
+        })
+        a.addAction(UIAlertAction(title: "Tốc độ phát · " + String(format: "%gx", speed), style: .default) { [weak self] _ in
+            self?.sheetAnchor = v
+            self?.chooseSpeed()
+        })
+        a.addAction(UIAlertAction(title: audioOnly ? "Xem cả hình" : "Chỉ nghe tiếng", style: .default) { [weak self] _ in
+            self?.toggleAudio()
+        })
+        a.addAction(UIAlertAction(title: loop ? "Tắt lặp lại" : "Lặp lại video", style: .default) { [weak self] _ in
+            self?.loop.toggle()
+            self?.renderInfo()
+        })
+        if !chapters.isEmpty {
+            a.addAction(UIAlertAction(title: "Chương", style: .default) { [weak self] _ in
+                self?.sheetAnchor = v
+                self?.showChapters()
+            })
+        }
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
+        a.popoverPresentationController?.sourceView = v
+        a.popoverPresentationController?.sourceRect = v.bounds
+        present(a, animated: true, completion: nil)
     }
 
     // MARK: Phát
@@ -714,6 +821,25 @@ final class WatchController: UIViewController, UITextViewDelegate {
         player.playImmediately(atRate: speed)
         if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { segBar.duration = d }
         updateButtons()
+        playerView.hasPrev = queueIndex > 0
+        playerView.hasNext = queueIndex + 1 < queue.count || !related.isEmpty
+        playerView.showControls()
+        if Account.shared.signedIn, !Library.shared.pauseHistory, reportedId != video.id {
+            reportedId = video.id
+            let t = player.currentTime().seconds
+            Core.shared.call("watch_start", ["id": video.id, "pos": t.isFinite ? t : 0, "len": segBar.duration]) { r in
+                if case .failure(let e) = r { Core.shared.log("[lịch sử] không báo được: \(e.message)") }
+            }
+        }
+    }
+
+    /// Báo tiến độ xem cho YouTube (lõi tự giãn nhịp: 10, 20, 30 giây rồi 40 giây một lần).
+    private func reportProgress(stop: Bool) {
+        guard let id = reportedId else { return }
+        let t = player.currentTime().seconds
+        guard t.isFinite else { return }
+        Core.shared.call("watch_progress", ["id": id, "pos": t, "playing": player.rate > 0, "stop": stop]) { _ in }
+        if stop { reportedId = nil }
     }
 
     /// Chạy mỗi 0,4 giây: SponsorBlock và thanh vị trí.
@@ -723,6 +849,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         lastTick = t
         if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
+        playerView.update(time: t, duration: segBar.duration)
         if let r = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
             segBar.buffered = (r.start + r.duration).seconds
         }
@@ -885,11 +1012,11 @@ final class WatchController: UIViewController, UITextViewDelegate {
     @objc private func goBackground() {
         saveProgress(force: true)
         // Tách trình phát khỏi màn hình để iOS cho phát tiếp phần tiếng khi khoá máy.
-        if Library.shared.backgroundAudio && player.rate > 0 { playerVC.player = nil }
+        if Library.shared.backgroundAudio && player.rate > 0 { playerView.attached = false }
     }
 
     @objc private func goForeground() {
-        if playerVC.player == nil { playerVC.player = player }
+        if !playerView.attached { playerView.attached = true }
     }
 
     @objc private func chooseQuality() {
@@ -931,8 +1058,10 @@ final class WatchController: UIViewController, UITextViewDelegate {
     }
 
     private func present(sheet a: UIAlertController, from v: UIView) {
-        a.popoverPresentationController?.sourceView = v
-        a.popoverPresentationController?.sourceRect = v.bounds
+        let src = sheetAnchor ?? v
+        sheetAnchor = nil
+        a.popoverPresentationController?.sourceView = src
+        a.popoverPresentationController?.sourceRect = src.bounds
         present(a, animated: true, completion: nil)
     }
 }

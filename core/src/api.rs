@@ -113,6 +113,15 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "auth_logout" => account::logout(core).await,
         "my_feed" => account::feed(core, arg_str(a, "which")).await,
         "my_channels" => account::channels(core).await,
+        "watch_start" => account::watch_start(core, arg_str(a, "id"), a["pos"].as_f64().unwrap_or(0.0), a["len"].as_f64().unwrap_or(0.0)).await,
+        "watch_progress" => account::watch_progress(
+            core,
+            arg_str(a, "id"),
+            a["pos"].as_f64().unwrap_or(0.0),
+            a["playing"].as_bool().unwrap_or(true),
+            a["stop"].as_bool().unwrap_or(false),
+        )
+        .await,
         "my_playlists" => account::playlists(core).await,
         "my_playlist" => account::playlist(core, arg_str(a, "id")).await,
         "like" => account::like(core, arg_str(a, "id"), arg_str(a, "kind")).await,
