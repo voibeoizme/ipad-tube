@@ -111,4 +111,63 @@ enum Icons {
             p.lineWidth = 2; p.lineCapStyle = .round; p.stroke()
         }
     }
+
+    static func more() -> UIImage {
+        return draw(24) { c in
+            for y in [6.0, 12.0, 18.0] as [CGFloat] {
+                c.fillEllipse(in: CGRect(x: 10.25, y: y - 1.75, width: 3.5, height: 3.5))
+            }
+        }
+    }
+
+    static func person() -> UIImage {
+        return draw(28) { _ in
+            let o = UIBezierPath(ovalIn: CGRect(x: 2.5, y: 2.5, width: 23, height: 23))
+            o.lineWidth = 1.8; o.stroke()
+            let h = UIBezierPath(ovalIn: CGRect(x: 10, y: 7.5, width: 8, height: 8))
+            h.lineWidth = 1.8; h.stroke()
+            let b = UIBezierPath()
+            b.move(to: CGPoint(x: 7, y: 22)); b.addQuadCurve(to: CGPoint(x: 21, y: 22), controlPoint: CGPoint(x: 14, y: 14))
+            b.lineWidth = 1.8; b.lineCapStyle = .round; b.stroke()
+        }
+    }
+
+    static func close() -> UIImage {
+        return draw(24) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 6, y: 6)); p.addLine(to: CGPoint(x: 18, y: 18))
+            p.move(to: CGPoint(x: 18, y: 6)); p.addLine(to: CGPoint(x: 6, y: 18))
+            p.lineWidth = 2; p.lineCapStyle = .round; p.stroke()
+        }
+    }
+
+    static func gear() -> UIImage {
+        return draw(26) { c in
+            let center = CGPoint(x: 13, y: 13)
+            for k in 0..<8 {
+                let a = CGFloat(k) * .pi / 4
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: center.x + cos(a) * 7, y: center.y + sin(a) * 7))
+                p.addLine(to: CGPoint(x: center.x + cos(a) * 10.5, y: center.y + sin(a) * 10.5))
+                p.lineWidth = 3; p.lineCapStyle = .round; p.stroke()
+            }
+            let o = UIBezierPath(ovalIn: CGRect(x: 6, y: 6, width: 14, height: 14))
+            o.lineWidth = 2; o.stroke()
+            let i = UIBezierPath(ovalIn: CGRect(x: 10.5, y: 10.5, width: 5, height: 5))
+            i.lineWidth = 2; i.stroke()
+        }
+    }
+
+    /// Dấu logo: hình chữ nhật đỏ bo góc với tam giác trắng (giữ nguyên màu).
+    static func logoMark() -> UIImage {
+        let r = UIGraphicsImageRenderer(size: CGSize(width: 26, height: 18))
+        return r.image { _ in
+            UIColor(hex: 0xff0033).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 26, height: 18), cornerRadius: 5).fill()
+            UIColor.white.setFill()
+            let t = UIBezierPath()
+            t.move(to: CGPoint(x: 10.5, y: 5)); t.addLine(to: CGPoint(x: 17, y: 9)); t.addLine(to: CGPoint(x: 10.5, y: 13)); t.close()
+            t.fill()
+        }
+    }
 }

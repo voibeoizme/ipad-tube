@@ -34,7 +34,7 @@ final class HomeController: VideoGridController {
         chips = ChipBar(titles: sources.map { $0.0 })
         chips.onChange = { [weak self] _ in self?.reload() }
         topBar = chips
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(pulled))
+        Chrome.install(self)
         NotificationCenter.default.addObserver(self, selector: #selector(libChanged), name: .libraryChanged, object: nil)
     }
 
@@ -47,7 +47,7 @@ final class HomeController: VideoGridController {
 
     override func actionTapped() {
         if Library.shared.subs.isEmpty && Library.shared.history.isEmpty {
-            tabBarController?.selectedIndex = 2
+            navigationController?.pushViewController(SearchController(), animated: true)
         } else {
             reload()
         }
@@ -493,7 +493,7 @@ final class SubscriptionsController: UITableViewController {
         tableView.separatorColor = Theme.line
         tableView.rowHeight = 64
         tableView.tableFooterView = UIView()
-        navigationItem.rightBarButtonItem = editButtonItem
+        Chrome.install(self, logo: false, extra: [editButtonItem])
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .libraryChanged, object: nil)
     }
 
@@ -582,9 +582,8 @@ final class LibraryController: VideoGridController {
         seg.addTarget(self, action: #selector(segChanged), for: .valueChanged)
         seg.frame.size.width = 300
         navigationItem.titleView = seg
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Cài đặt", style: .plain, target: self, action: #selector(openSettings))
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: Account.shared.signedIn ? "Tài khoản" : "Đăng nhập",
-                                                           style: .plain, target: self, action: #selector(openAccount))
+        let gear = ToolButton(image: Icons.gear()) { [weak self] in self?.openSettings() }
+        Chrome.install(self, logo: false, extra: [UIBarButtonItem(customView: gear)])
         NotificationCenter.default.addObserver(self, selector: #selector(reloadLocal), name: .libraryChanged, object: nil)
     }
 

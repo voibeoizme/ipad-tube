@@ -27,9 +27,9 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Theme.bg
-        layout.minimumInteritemSpacing = 14
-        layout.minimumLineSpacing = 10
-        layout.sectionInset = UIEdgeInsets(top: 14, left: 16, bottom: 24, right: 16)
+        layout.minimumInteritemSpacing = 16
+        layout.minimumLineSpacing = 18
+        layout.sectionInset = UIEdgeInsets(top: 8, left: 20, bottom: 28, right: 20)
         collection.backgroundColor = Theme.bg
         collection.alwaysBounceVertical = true
         collection.dataSource = self
@@ -185,14 +185,16 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
 
     func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
         let c = cv.dequeueReusableCell(withReuseIdentifier: VideoCell.reuse, for: ip) as! VideoCell
-        c.configure(items[ip.item])
+        let v = items[ip.item]
+        c.configure(v)
+        c.onMore = { [weak self] src in self?.itemMenu(v, from: src) }
         return c
     }
 
+    /// Như YouTube trên iPad: dọc 2 cột, ngang 3 cột.
     func columns(for width: CGFloat) -> Int {
-        if width >= 900 { return 4 }
-        if width >= 600 { return 3 }
-        if width >= 400 { return 2 }
+        if width >= 900 { return 3 }
+        if width >= 500 { return 2 }
         return 1
     }
 

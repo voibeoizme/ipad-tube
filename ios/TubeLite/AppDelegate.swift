@@ -28,9 +28,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         tabs.viewControllers = [
             nav(HomeController(), title: "Trang chủ", icon: Icons.home()),
             nav(ShortsController(), title: "Shorts", icon: Icons.shorts()),
-            nav(SearchController(), title: "Tìm kiếm", icon: Icons.search()),
-            nav(SubscriptionsController(), title: "Kênh", icon: Icons.people()),
-            nav(LibraryController(), title: "Thư viện", icon: Icons.library()),
+            nav(SubscriptionsController(), title: "Kênh đăng ký", icon: Icons.people()),
+            nav(LibraryController(), title: "Bạn", icon: Icons.library()),
         ]
         tabs.selectedIndex = selectedTab
         window?.backgroundColor = Theme.bg

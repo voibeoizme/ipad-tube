@@ -31,7 +31,7 @@ final class ShortsController: UIViewController, UICollectionViewDataSource, UICo
         message.numberOfLines = 0
         message.textAlignment = .center
         view.addSubview(message)
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reload))
+        Chrome.install(self, logo: true)
         NotificationCenter.default.addObserver(self, selector: #selector(pauseAll), name: .appBackground, object: nil)
     }
 
