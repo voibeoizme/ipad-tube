@@ -34,6 +34,12 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     private let scroll = UIScrollView()
     private let stack = UIStackView()
+    /// Khung chứa trình phát + thanh tua: nằm trong trang (cuộn cùng trang như YouTube),
+    /// chuyển ra ngoài khi toàn màn hình.
+    private let host = UIView()
+    /// Cột phải (ngang, iPad): hàng chờ + video liên quan.
+    private let side = UIStackView()
+    private var twoColumns = false
     private let titleLabel = UILabel()
     private let metaLabel = UILabel()
     private let channelButton = UIButton(type: .custom)
@@ -109,7 +115,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         extendedLayoutIncludesOpaqueBars = true
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "•••", style: .plain, target: self, action: #selector(moreMenu(_:)))
 
-        view.addSubview(playerView)
+        host.addSubview(playerView)
         playerView.onSeek = { [weak self] t in self?.seek(to: t, scrollTop: false) }
         playerView.onPlayPause = { [weak self] in self?.togglePlay() }
         playerView.onNext = { [weak self] in self?.playNext() }
@@ -130,7 +136,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         retryButton.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
         retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
         [overlaySpinner, overlayLabel, retryButton].forEach { overlay.addSubview($0) }
-        view.addSubview(overlay)
+        host.addSubview(overlay)
 
         skipButton.backgroundColor = UIColor(white: 0.1, alpha: 0.85)
         skipButton.setTitleColor(.white, for: .normal)
@@ -141,8 +147,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
         skipButton.layer.borderWidth = 1
         skipButton.isHidden = true
         skipButton.addTarget(self, action: #selector(skipTapped), for: .touchUpInside)
-        view.addSubview(skipButton)
-        view.addSubview(segBar)
+        host.addSubview(skipButton)
+        host.addSubview(segBar)
         segBar.onSeek = { [weak self] t in self?.seek(to: t) }
         chapterLine.contentHorizontalAlignment = .left
         chapterLine.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
@@ -151,24 +157,22 @@ final class WatchController: UIViewController, UITextViewDelegate {
         chapterLine.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         chapterLine.addTarget(self, action: #selector(showChapters), for: .touchUpInside)
         chapterLine.isHidden = true
-        view.addSubview(chapterLine)
+        host.addSubview(chapterLine)
 
         scroll.alwaysBounceVertical = true
         scroll.indicatorStyle = Theme.dark ? .white : .black
         view.addSubview(scroll)
+        scroll.addSubview(host)
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.delaysContentTouches = false
+        side.axis = .vertical
+        side.spacing = 10
+        scroll.addSubview(side)
         stack.axis = .vertical
         stack.spacing = 10
         stack.isLayoutMarginsRelativeArrangement = true
         stack.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 30, right: 16)
         scroll.addSubview(stack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor),
-        ])
 
         titleLabel.font = UIFont.systemFont(ofSize: 20, weight: .bold)
         titleLabel.textColor = Theme.text
@@ -314,9 +318,60 @@ final class WatchController: UIViewController, UITextViewDelegate {
         let b = view.bounds
         let top = view.safeAreaInsets.top
         let bottom = view.safeAreaInsets.bottom
-        var ph = round(b.width * 9 / 16)
-        if b.width > b.height { ph = min(ph, (b.height - top - bottom) * 0.72) }
-        let pf = isFull ? b : CGRect(x: 0, y: top, width: b.width, height: ph)
+        let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
+        if isFull {
+            if host.superview !== view { view.addSubview(host) }
+            host.frame = b
+            playerView.layer.cornerRadius = 0
+            overlay.layer.cornerRadius = 0
+            let inset = max(bottom, 12)
+            layoutPlayer(CGRect(origin: .zero, size: b.size))
+            segBar.frame = CGRect(x: 20, y: b.height - inset - barH, width: b.width - 40, height: barH)
+            playerView.bottomInset = inset + barH
+            scroll.isHidden = true
+            chapterLine.alpha = 0
+            return
+        }
+        if host.superview !== scroll { scroll.addSubview(host) }
+        scroll.isHidden = false
+        chapterLine.alpha = 1
+        segBar.alpha = 1
+        playerView.bottomInset = 0
+        scroll.frame = CGRect(x: 0, y: top, width: b.width, height: b.height - top)
+        scroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+
+        // Ngang trên iPad: hai cột như YouTube (video + thông tin bên trái, đề xuất bên phải).
+        let wide = b.width >= 900
+        if wide != twoColumns { setColumns(wide) }
+        let m: CGFloat = wide ? 20 : 0
+        let sideW: CGFloat = wide ? min(400, floor(b.width * 0.36)) : 0
+        let leftW = wide ? b.width - sideW - m * 3 : b.width
+        var ph = round(leftW * 9 / 16)
+        if !wide && b.width > b.height { ph = min(ph, (b.height - top - bottom) * 0.72) }
+        let chH: CGFloat = chapterLine.isHidden ? 0 : 30
+        host.frame = CGRect(x: m, y: wide ? 12 : 0, width: leftW, height: ph + barH + chH)
+        layoutPlayer(CGRect(x: 0, y: 0, width: leftW, height: ph))
+        playerView.layer.cornerRadius = wide ? 12 : 0
+        overlay.layer.cornerRadius = playerView.layer.cornerRadius
+        overlay.clipsToBounds = true
+        segBar.frame = CGRect(x: 0, y: ph, width: leftW, height: barH)
+        chapterLine.frame = CGRect(x: 0, y: ph + barH, width: leftW, height: chH)
+
+        let sz = stack.systemLayoutSizeFitting(CGSize(width: leftW, height: 0),
+                                               withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        stack.frame = CGRect(x: m, y: host.frame.maxY, width: leftW, height: sz.height)
+        var contentH = stack.frame.maxY
+        if wide {
+            let ss = side.systemLayoutSizeFitting(CGSize(width: sideW, height: 0),
+                                                  withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+            side.frame = CGRect(x: m * 2 + leftW, y: 12, width: sideW, height: ss.height)
+            contentH = max(contentH, side.frame.maxY + 30)
+        }
+        scroll.contentSize = CGSize(width: b.width, height: contentH + bottom)
+    }
+
+    /// Trình phát và lớp phủ (đang tải, nút bỏ qua) trong khung `pf` của `host`.
+    private func layoutPlayer(_ pf: CGRect) {
         playerView.frame = pf
         overlay.frame = pf
         overlaySpinner.center = CGPoint(x: pf.width / 2, y: pf.height / 2 - 20)
@@ -327,26 +382,20 @@ final class WatchController: UIViewController, UITextViewDelegate {
         retryButton.center = CGPoint(x: pf.width / 2, y: overlayLabel.frame.maxY + 22)
         skipButton.sizeToFit()
         skipButton.frame.origin = CGPoint(x: pf.maxX - skipButton.bounds.width - 14, y: pf.maxY - skipButton.bounds.height - 60)
-        let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
-        if isFull {
-            let inset = max(bottom, 12)
-            segBar.frame = CGRect(x: 20, y: pf.maxY - inset - barH, width: b.width - 40, height: barH)
-            playerView.bottomInset = inset + barH
-            scroll.isHidden = true
-            chapterLine.alpha = 0
-            return
+    }
+
+    /// Chuyển hàng chờ + video liên quan sang cột phải (hai cột) hoặc về dưới thông tin video.
+    private func setColumns(_ two: Bool) {
+        twoColumns = two
+        let moving: [UIView] = [queueTitle, queueStack, relatedTitle, relatedStack]
+        for v in moving {
+            (v.superview as? UIStackView)?.removeArrangedSubview(v)
+            v.removeFromSuperview()
         }
-        scroll.isHidden = false
-        chapterLine.alpha = 1
-        segBar.alpha = 1
-        playerView.bottomInset = 0
-        segBar.frame = CGRect(x: 0, y: pf.maxY, width: b.width, height: barH)
-        var y = segBar.isHidden ? pf.maxY : segBar.frame.maxY
-        if !chapterLine.isHidden {
-            chapterLine.frame = CGRect(x: 0, y: y, width: b.width, height: 30)
-            y += 30
-        }
-        scroll.frame = CGRect(x: 0, y: y, width: b.width, height: b.height - y)
+        let target = two ? side : stack
+        moving.forEach { target.addArrangedSubview($0) }
+        if !two { stack.setCustomSpacing(18, after: queueStack) } else { side.setCustomSpacing(18, after: queueStack) }
+        side.isHidden = !two
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -472,7 +521,12 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private func renderInfo() {
         titleLabel.text = video.title.isEmpty ? "Đang tải…" : video.title
         var parts: [String] = []
-        if !video.meta.isEmpty { parts.append(video.meta) }
+        // trang xem: số lượt xem đầy đủ như YouTube ("11.263 lượt xem")
+        if let n = video.views, !video.live {
+            var m = Fmt.full(n) + " lượt xem"
+            if let d = video.date { m += " · " + Fmt.ago(d) } else if let t = video.dateText, !t.isEmpty { m += " · " + t }
+            parts.append(m)
+        } else if !video.meta.isEmpty { parts.append(video.meta) }
         if let v = votes, let likes = (v["likes"] as? NSNumber)?.doubleValue, let dis = (v["dislikes"] as? NSNumber)?.doubleValue {
             parts.append("👍 \(Fmt.count(likes))  👎 \(Fmt.count(dis))")
         } else if let likes = (details["likes"] as? NSNumber)?.doubleValue, likes > 0 {
@@ -511,6 +565,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
             relatedStack.addArrangedSubview(row)
         }
         relatedTitle.isHidden = related.isEmpty
+        view.setNeedsLayout()
     }
 
     private func updateButtons() {
@@ -544,7 +599,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         descView.textContainer.maximumNumberOfLines = descExpanded ? 0 : 4
         descView.invalidateIntrinsicContentSize()
         descView.setNeedsLayout()
-        stack.setNeedsLayout()
+        view.setNeedsLayout()
     }
 
     func textView(_ textView: UITextView, shouldInteractWith url: URL, in range: NSRange, interaction: UITextItemInteraction) -> Bool {

@@ -107,15 +107,33 @@ enum Fmt {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
     }
 
+    /// Số rút gọn như YouTube tiếng Việt: 3 chữ số có nghĩa, cắt bớt (không làm tròn lên):
+    /// 1.234.567 → "1,23 Tr", 12.345 → "12,3 N", 999 → "999".
     private static func short(_ n: Double) -> String {
         func f(_ x: Double, _ unit: String) -> String {
-            let s = x >= 10 ? String(format: "%.0f", x) : String(format: "%.1f", x)
-            return s.replacingOccurrences(of: ".0", with: "").replacingOccurrences(of: ".", with: ",") + " " + unit
+            let digits = x >= 100 ? 0 : (x >= 10 ? 1 : 2)
+            let p = pow(10, Double(digits))
+            let v = floor(x * p + 1e-9) / p
+            var s = String(format: "%.\(digits)f", v)
+            if s.contains(".") {
+                while s.hasSuffix("0") { s.removeLast() }
+                if s.hasSuffix(".") { s.removeLast() }
+            }
+            return s.replacingOccurrences(of: ".", with: ",") + " " + unit
         }
         if n >= 1e9 { return f(n / 1e9, "T") }
         if n >= 1e6 { return f(n / 1e6, "Tr") }
         if n >= 1e3 { return f(n / 1e3, "N") }
         return String(Int(n))
+    }
+
+    /// Số đầy đủ, nhóm bằng dấu chấm: 11263 → "11.263".
+    static func full(_ n: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = "."
+        f.usesGroupingSeparator = true
+        return f.string(from: NSNumber(value: Int64(n))) ?? String(Int64(n))
     }
 
     static func views(_ n: Double) -> String { return short(n) + " lượt xem" }
