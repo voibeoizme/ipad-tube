@@ -103,6 +103,23 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Trang xem đang giữ quyền phát (mỗi lúc chỉ một).
+    private static weak var active: WatchController?
+
+    private func claimPlayback() {
+        guard WatchController.active !== self else { return }
+        WatchController.active?.yieldPlayback()
+        WatchController.active = self
+    }
+
+    /// Trang khác bắt đầu phát: dừng video này (vẫn giữ chỗ đang xem để phát tiếp).
+    private func yieldPlayback() {
+        saveProgress(force: true)
+        reportProgress(stop: true)
+        player.pause()
+        loader.cancel()
+    }
+
     deinit {
         if let t = timeObs { player.removeTimeObserver(t) }
         if let t = fastObs { player.removeTimeObserver(t) }
@@ -317,6 +334,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         }
         rateObs = player.observe(\.rate, options: [.new]) { [weak self] p, _ in
             guard let self = self else { return }
+            // chỉ một video phát cùng lúc: trang này phát thì trang khác dừng
+            if p.rate > 0 { self.claimPlayback() }
             // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
             if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
         }
@@ -956,6 +975,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     @objc private func retry() { startPlayback() }
 
     private func startPlayback() {
+        claimPlayback()
         // Đã tải về máy: phát bản offline (không cần mạng)
         if let e = Downloads.shared.entry(video.id),
            let item = Downloads.shared.playerItem(e, audioOnly: audioOnly || e.videoFile == nil) {
