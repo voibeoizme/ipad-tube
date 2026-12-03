@@ -404,6 +404,14 @@ async fn channel(core: &Arc<Core>, id: &str, tab: &str) -> Result<Value> {
         _ => ChannelVideoTab::Videos,
     };
     let c = q.channel_videos_tab(&id, t).await?;
+    let subs = match tokio::time::timeout(std::time::Duration::from_secs(6), crate::livechat::channel_subs(core, &c.id)).await {
+        Ok(Ok(Some(n))) => Some(n),
+        Ok(Err(e)) => {
+            crate::tlog!("[kênh] không đọc được số người đăng ký: {e:#}");
+            c.subscriber_count
+        }
+        _ => c.subscriber_count,
+    };
     let mut items = items_json(&c.content.items);
     for it in items.iter_mut() {
         if it["channel"].is_null() {
@@ -418,7 +426,7 @@ async fn channel(core: &Arc<Core>, id: &str, tab: &str) -> Result<Value> {
         "id": c.id,
         "name": c.name,
         "handle": c.handle,
-        "subscribers": c.subscriber_count,
+        "subscribers": subs,
         "videoCount": c.video_count,
         "avatar": best_thumb(&c.avatar, 176),
         "banner": best_thumb(&c.banner, 1280),

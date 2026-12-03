@@ -182,3 +182,57 @@ fn parse_clock(s: &str) -> Option<u64> {
     }
     Some(t)
 }
+
+/// Số người đăng ký đọc thẳng từ đầu trang kênh ("504 N người đăng ký").
+/// rustypipe đọc nhầm phần số video khi YouTube đổi thứ tự dòng.
+pub async fn channel_subs(core: &Core, id: &str) -> Result<Option<u64>> {
+    let r = call(core, "browse", json!({ "browseId": id })).await?;
+    let mut parts = Vec::new();
+    crate::account::find_all(&r, "metadataParts", &mut parts);
+    for ps in parts {
+        for p in ps.as_array().into_iter().flatten() {
+            if let Some(t) = p.pointer("/text/content").and_then(Value::as_str) {
+                if t.contains("đăng ký") || t.to_lowercase().contains("subscriber") {
+                    if let Some(n) = parse_vi_count(t) {
+                        return Ok(Some(n));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// "504 N người đăng ký" -> 504000, "1,23 Tr" -> 1230000, "2,1 T" -> 2,1 tỷ.
+pub fn parse_vi_count(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let num: String = s.chars().take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.').collect();
+    if num.is_empty() {
+        return None;
+    }
+    let rest = s[num.len()..].trim_start();
+    let word = rest.split_whitespace().next().unwrap_or("");
+    let mult = match word {
+        "N" | "K" | "nghìn" => 1e3,
+        "Tr" | "M" | "triệu" => 1e6,
+        "T" | "B" | "tỷ" => 1e9,
+        _ => 1.0,
+    };
+    let v: f64 = if mult == 1.0 {
+        num.replace(['.', ','], "").parse().ok()?
+    } else {
+        num.replace('.', "").replace(',', ".").parse().ok()?
+    };
+    Some((v * mult).round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_vi_count;
+    #[test]
+    fn vi_counts() {
+        assert_eq!(parse_vi_count("504 N người đăng ký"), Some(504_000));
+        assert_eq!(parse_vi_count("1,23 Tr người đăng ký"), Some(1_230_000));
+        assert_eq!(parse_vi_count("3.215 người đăng ký"), Some(3215));
+    }
+}

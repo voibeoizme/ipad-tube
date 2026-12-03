@@ -623,7 +623,8 @@ final class LibraryController: VideoGridController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        reloadLocal()
+        // lúc này view chưa vào cửa sổ (window == nil) nên không qua reloadLocal
+        reload()
     }
 
     @objc private func reloadLocal() {
