@@ -125,6 +125,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "download_cancel" => Ok(downloads::cancel(core, arg_str(a, "id"))),
         "transcript" => downloads::transcript(core, arg_str(a, "id"), arg_str(a, "format")).await,
         "live_chat" => crate::livechat::fetch(core, arg_str(a, "id"), arg_str(a, "cont")).await,
+        "logs" => Ok(json!(crate::log_text())),
+        "log" => {
+            crate::log(format!("[app] {}", arg_str(a, "text")));
+            Ok(Value::Null)
+        }
         "drop_pager" => {
             if let Some(id) = a["pager"].as_u64() {
                 core.pagers.lock().unwrap().remove(&id);
@@ -698,11 +703,11 @@ async fn fetch_player(core: &Arc<Core>, id: &str) -> Result<VideoPlayer> {
         Ok(p) => return Ok(p),
         Err(e) => e,
     };
-    eprintln!("[tubecore] client iOS lỗi: {first}");
+    crate::tlog!("[tubecore] client iOS lỗi: {first}");
     if account::signed_in(core) {
         match q.clone().authenticated().player_from_clients(id, &[ClientType::Tv]).await {
             Ok(p) => return Ok(p),
-            Err(e) => eprintln!("[tubecore] client TV (tài khoản) lỗi: {e}"),
+            Err(e) => crate::tlog!("[tubecore] client TV (tài khoản) lỗi: {e}"),
         }
     }
     Ok(q.player(id).await?)

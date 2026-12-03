@@ -68,6 +68,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private var lastBuffered = 0.0
     /// Vị trí đang xem gần nhất (cập nhật 0,4 giây một lần, kể cả khi tua)
     private var lastPos = 0.0
+    private var lastTick = 0.0
     private var fastObs: Any?
     private var lastSave: Double = 0
     private var descExpanded = false
@@ -673,6 +674,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
     }
 
     private func ready() {
+        Core.shared.log("sẵn sàng (\(loader.currentKind)), tua tới \(Int(resumeAt))s")
         if resumeAt > 3 {
             player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
             resumeAt = 0
@@ -685,6 +687,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
     /// Chạy mỗi 0,4 giây: SponsorBlock và thanh vị trí.
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
+        if abs(t - lastTick) > 3 { Core.shared.log("vị trí nhảy \(Int(lastTick))s → \(Int(t))s (\(player.timeControlStatus.rawValue))") }
+        lastTick = t
         if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
         var mute = false
@@ -747,7 +751,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     @objc private func failedMidway(_ n: Notification) {
         guard let item = n.object as? AVPlayerItem, item === player.currentItem else { return }
-        NSLog("tube: lỗi giữa chừng: %@", (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "")
+        Core.shared.log("lỗi giữa chừng tại \(Int(player.currentTime().seconds))s: \((n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error).map { "\($0)" } ?? "")")
         // Trình nạp tự xử lý khi mục phát chuyển sang "failed"; ở đây chỉ lo trường hợp còn lại.
         if item.status != .failed { recoverHere("Đang nối lại…") }
     }
@@ -761,6 +765,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
 
     private func recoverHere(_ text: String) {
         rememberPosition()
+        Core.shared.log("nạp lại: \(text) — sẽ phát tiếp tại \(Int(resumeAt))s")
         stallSeconds = 0
         setOverlay(text)
         loader.recover()

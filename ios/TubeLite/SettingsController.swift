@@ -9,7 +9,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         case sponsorBlock, dearrow, ryd
         case hideShorts, hideLive, hideWatched, blocked
         case importSubs, exportSubs, pauseHistory, clearHistory, clearSearches
-        case about, credits
+        case about, credits, logs
     }
 
     private let sections: [(String, [Row], String?)] = [
@@ -21,7 +21,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         ("Lọc nội dung", [.hideShorts, .hideLive, .hideWatched, .blocked], nil),
         ("Dữ liệu", [.importSubs, .exportSubs, .pauseHistory, .clearHistory, .clearSearches],
          "Nhập danh sách kênh từ NewPipe, FreeTube, Google Takeout (subscriptions.csv) hoặc OPML."),
-        ("Thông tin", [.about, .credits], nil),
+        ("Thông tin", [.about, .credits, .logs], "Khi video phát lỗi: mở “Nhật ký phát” rồi bấm nút chia sẻ để gửi cho người làm app."),
     ]
 
     private let modes: [(String, String, String)] = [
@@ -141,6 +141,9 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         case .credits:
             c.textLabel?.text = "Ghi công và giấy phép"
             c.accessoryType = .disclosureIndicator
+        case .logs:
+            c.textLabel?.text = "Nhật ký phát"
+            c.accessoryType = .disclosureIndicator
         }
         return c
     }
@@ -215,6 +218,8 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
             confirm("Xoá lịch sử tìm kiếm?") { lib.clearSearches() }
         case .credits:
             navigationController?.pushViewController(CreditsController(), animated: true)
+        case .logs:
+            navigationController?.pushViewController(LogController(), animated: true)
         default:
             break
         }
@@ -425,5 +430,41 @@ final class CreditsController: UIViewController {
         Return YouTube Dislike: https://returnyoutubedislike.com
         """
         view.addSubview(t)
+    }
+}
+
+
+/// Nhật ký của lõi và trình phát, để gửi khi báo lỗi.
+final class LogController: UIViewController {
+    private let tv = UITextView()
+    private var text = ""
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Nhật ký phát"
+        view.backgroundColor = Theme.bg
+        tv.frame = view.bounds
+        tv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tv.isEditable = false
+        tv.backgroundColor = Theme.bg
+        tv.textColor = Theme.text
+        tv.font = UIFont(name: "Menlo", size: 11)
+        view.addSubview(tv)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .action, target: self, action: #selector(share(_:)))
+        Core.shared.call("logs") { [weak self] r in
+            guard let self = self else { return }
+            let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+            self.text = "Tube \(v), iOS \(UIDevice.current.systemVersion)\n" + ((try? r.get()) as? String ?? "")
+            self.tv.text = self.text
+            self.tv.scrollRangeToVisible(NSRange(location: max(0, (self.text as NSString).length - 1), length: 1))
+        }
+    }
+
+    @objc private func share(_ b: UIBarButtonItem) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tube-log.txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        let s = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        s.popoverPresentationController?.barButtonItem = b
+        present(s, animated: true)
     }
 }

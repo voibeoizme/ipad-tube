@@ -20,6 +20,7 @@ final class StreamLoader {
     private var refreshed = false
     private var token = 0
     private var statusObs: NSKeyValueObservation?
+    private var errObs: [NSObjectProtocol] = []
     private var timer: Timer?
     private var args: [String: Any] = [:]
     private(set) var currentKind = ""
@@ -75,7 +76,7 @@ final class StreamLoader {
         if Date().timeIntervalSince(lastReload) > 120 { reloads = 0 }
         lastReload = Date()
         reloads += 1
-        NSLog("tube: nạp lại nguồn %@ (lần %d)", currentKind, reloads)
+        Core.shared.log("nạp lại nguồn \(currentKind) lần \(reloads)")
         switch reloads {
         case 1, 2:
             tryCurrent()
@@ -109,7 +110,7 @@ final class StreamLoader {
         let src = sources[index]
         guard let s = src["url"] as? String, let url = URL(string: s) else { next(); return }
         currentKind = src["kind"] as? String ?? ""
-        NSLog("tube: thử nguồn %@ %@", currentKind, s)
+        Core.shared.log("thử nguồn \(currentKind) \(s.prefix(80))")
         onStatus?("Đang mở video…")
         let item = AVPlayerItem(url: url)
         // bộ đệm vừa phải: iPad Air 1 chỉ có 1 GB RAM
@@ -147,7 +148,7 @@ final class StreamLoader {
                     self.onStatus?(nil)
                     self.onReady?()
                 case .failed:
-                    NSLog("tube: nguồn lỗi %@", it.error?.localizedDescription ?? "")
+                    Core.shared.log("nguồn lỗi (đã phát: \(wasReady)) \(it.error.map { "\($0)" } ?? "")")
                     if wasReady {
                         // đã phát được rồi mới hỏng: nạp lại cùng nguồn tại chỗ đang xem
                         self.onMidwayFail?()
@@ -160,10 +161,18 @@ final class StreamLoader {
                 }
             }
         }
+        errObs.forEach { NotificationCenter.default.removeObserver($0) }
+        errObs = [NotificationCenter.default.addObserver(forName: .AVPlayerItemNewErrorLogEntry, object: item, queue: .main) { _ in
+            if let e = item.errorLog()?.events.last {
+                Core.shared.log("AVPlayer lỗi \(e.errorStatusCode) \(e.errorDomain) \(e.errorComment ?? "") \(e.uri?.prefix(70) ?? "")")
+            }
+        }, NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
+            Core.shared.log("AVPlayer đứng chờ tại \(Int(self?.player.currentTime().seconds ?? -1))s")
+        }]
         player.replaceCurrentItem(with: item)
         timer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
             guard let self = self, t == self.token, self.player.currentItem?.status != .readyToPlay else { return }
-            NSLog("tube: nguồn quá lâu, thử nguồn khác")
+            Core.shared.log("nguồn quá 25s chưa sẵn sàng, thử nguồn khác")
             self.next()
         }
     }

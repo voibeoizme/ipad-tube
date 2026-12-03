@@ -7,6 +7,30 @@
 //! - `dash`: đổi luồng DASH (MP4 tách hình/tiếng) thành HLS để AVPlayer phát được.
 //! - `ffi`: các hàm C để Swift gọi.
 
+/// Nhật ký gần đây (để người dùng gửi khi báo lỗi phát).
+pub fn log(line: String) {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let t = START.get_or_init(Instant::now).elapsed().as_secs_f64();
+    let line = format!("{t:8.1} {line}");
+    eprintln!("{line}");
+    let mut b = LOG.lock().unwrap();
+    if b.len() >= 600 {
+        b.pop_front();
+    }
+    b.push_back(line);
+}
+
+pub fn log_text() -> String {
+    LOG.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n")
+}
+
+static LOG: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+
+#[macro_export]
+macro_rules! tlog {
+    ($($a:tt)*) => { $crate::log(format!($($a)*)) };
+}
+
 pub mod account;
 pub mod api;
 pub mod dash;

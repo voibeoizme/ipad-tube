@@ -34,6 +34,12 @@ final class Core {
         return local("/img?u=\(enc)")
     }
 
+    /// Ghi một dòng vào nhật ký phát (cùng chỗ với log của lõi).
+    func log(_ text: String) {
+        NSLog("tube: %@", text)
+        call("log", ["text": text]) { _ in }
+    }
+
     /// Gọi lõi ở luồng nền, trả kết quả về luồng chính.
     func call(_ method: String, _ args: [String: Any] = [:], done: @escaping (Result<Any, CoreError>) -> Void) {
         queue.async {

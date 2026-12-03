@@ -19,6 +19,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use futures::StreamExt;
 use rustypipe::model::VideoPlayer;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -53,7 +54,7 @@ async fn log_requests(req: axum::extract::Request, next: axum::middleware::Next)
     let resp = next.run(req).await;
     if !quiet {
         let len = resp.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).unwrap_or("-").to_string();
-        eprintln!("[req] {} {path} q={q} range={range} len={len} {:.0}ms", resp.status().as_u16(), t.elapsed().as_secs_f64() * 1000.0);
+        crate::tlog!("[req] {} {path} q={q} range={range} len={len} {:.0}ms", resp.status().as_u16(), t.elapsed().as_secs_f64() * 1000.0);
     }
     resp
 }
@@ -61,7 +62,7 @@ async fn log_requests(req: axum::extract::Request, next: axum::middleware::Next)
 struct Err(StatusCode, String);
 impl IntoResponse for Err {
     fn into_response(self) -> Response {
-        eprintln!("[proxy] {} {}", self.0, self.1);
+        crate::tlog!("[proxy] {} {}", self.0, self.1);
         (self.0, self.1).into_response()
     }
 }
@@ -207,14 +208,14 @@ pub async fn itag_range(core: &Arc<Core>, id: &str, itag: u32, a: u64, b: u64) -
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 } else if (st == 403 || st == 410) && !refreshed {
                     refreshed = true;
-                    eprintln!("[proxy] link {id}/{itag} hết hạn, lấy link mới");
+                    crate::tlog!("[proxy] link {id}/{itag} hết hạn, lấy link mới");
                     api::player(core, id, true).await?;
                 } else {
                     backoff(attempt).await;
                 }
             }
             std::result::Result::Err(FetchErr::Other(e)) => {
-                eprintln!("[proxy] {id}/{itag} {a}-{b}: {e:#}, thử lại");
+                crate::tlog!("[proxy] {id}/{itag} {a}-{b}: {e:#}, thử lại");
                 last = e;
                 backoff(attempt).await;
             }
@@ -233,7 +234,7 @@ async fn url_bytes(core: &Core, url: &str, ua: Option<&str>, range: Option<(u64,
             std::result::Result::Err(FetchErr::Status(st)) if st == 403 && attempt >= 2 => return std::result::Result::Err(FetchErr::Status(st)),
             std::result::Result::Err(e) => {
                 if let FetchErr::Other(ref x) = e {
-                    eprintln!("[proxy] {}: {x:#}, thử lại", &url[..url.len().min(60)]);
+                    crate::tlog!("[proxy] {}: {x:#}, thử lại", &url[..url.len().min(60)]);
                 }
                 last = e;
                 backoff(attempt).await;
@@ -279,6 +280,158 @@ fn parse_range(h: &HeaderMap) -> Option<(u64, Option<u64>)> {
     let b = b.trim();
     Some((a, if b.is_empty() { None } else { Some(b.parse().ok()?) }))
 }
+
+// ---------- Truyền dần (giống serve_pass/serve của Stream Tube) ----------
+//
+// Gửi header cho AVPlayer ngay khi YouTube trả lời, rồi chuyển tiếp từng phần dữ
+// liệu khi nó tới. Trước đây proxy đợi tải xong cả đoạn mới trả lời: mạng chậm thì
+// AVPlayer chờ quá lâu, bỏ yêu cầu, tua thất bại và nhảy về chỗ cũ. Đứt giữa chừng
+// thì tải tiếp đúng từ byte đang dở; link hết hạn thì lấy link mới.
+
+#[derive(Clone)]
+enum Src {
+    Itag { id: String, itag: u32 },
+    Url { url: String, ua: Option<String> },
+}
+
+type Tx = tokio::sync::mpsc::Sender<std::result::Result<Bytes, std::io::Error>>;
+
+/// Mở yêu cầu cho byte [pos, end], thử lại tới khi có phản hồi 2xx.
+async fn open(core: &Arc<Core>, src: &Src, pos: u64, end: Option<u64>, refreshed: &mut bool) -> Result<reqwest::Response> {
+    let mut last = anyhow!("không tải được");
+    for attempt in 0..6u32 {
+        let rq = match src {
+            Src::Itag { id, itag } => {
+                let p = api::player(core, id, false).await?;
+                let (url, _, _) = stream_url(&p, *itag).ok_or_else(|| anyhow!("không có itag {itag}"))?;
+                let e = end.ok_or_else(|| anyhow!("thiếu điểm cuối"))?;
+                core.http.get(with_range(&url, pos, e)).header(header::USER_AGENT, ua(core, &p))
+            }
+            Src::Url { url, ua } => {
+                let mut rq = core.http.get(url);
+                if let Some(u) = ua {
+                    rq = rq.header(header::USER_AGENT, u.as_str());
+                }
+                if pos > 0 || end.is_some() {
+                    let r = match end {
+                        Some(e) => format!("bytes={pos}-{e}"),
+                        None => format!("bytes={pos}-"),
+                    };
+                    rq = rq.header(header::RANGE, r);
+                }
+                rq
+            }
+        };
+        match rq.send().await {
+            Ok(r) if r.status().is_success() => return Ok(r),
+            Ok(r) => {
+                let st = r.status().as_u16();
+                last = anyhow!("YouTube trả về {st}");
+                crate::tlog!("[proxy] {st} khi mở {pos}-{end:?} (lần {attempt})");
+                if st == 404 || st == 416 {
+                    break;
+                }
+                if let Src::Itag { id, .. } = src {
+                    if st == 403 && api::player_age(core, id).await < FRESH_URL_WAIT {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    if (st == 403 || st == 410) && !*refreshed {
+                        *refreshed = true;
+                        crate::tlog!("[proxy] link {id} hết hạn, lấy link mới");
+                        api::player(core, id, true).await?;
+                        continue;
+                    }
+                }
+                backoff(attempt).await;
+            }
+            std::result::Result::Err(e) => {
+                crate::tlog!("[proxy] lỗi mạng khi mở {pos}-{end:?}: {e}");
+                last = e.into();
+                backoff(attempt).await;
+            }
+        }
+    }
+    std::result::Result::Err(last)
+}
+
+/// Chuyển byte [start, end] cho AVPlayer. Luồng itag: tải từng khúc có giới hạn
+/// (YouTube bóp băng thông với yêu cầu lớn). Đứt giữa chừng: tải tiếp từ chỗ dở.
+async fn pump(core: Arc<Core>, src: Src, mut first: Option<reqwest::Response>, start: u64, end: u64, tx: Tx) {
+    let mut pos = start;
+    let mut refreshed = false;
+    let mut fails = 0u32;
+    let mut first_chunk = true;
+    while pos <= end {
+        let resp = match first.take() {
+            Some(r) => r,
+            None => {
+                let stop = match src {
+                    Src::Itag { .. } => pos.saturating_add(if first_chunk { FIRST_CHUNK } else { CHUNK } - 1).min(end),
+                    Src::Url { .. } => end,
+                };
+                match open(&core, &src, pos, Some(stop), &mut refreshed).await {
+                    Ok(r) => r,
+                    std::result::Result::Err(e) => {
+                        crate::tlog!("[proxy] bỏ cuộc tại byte {pos}: {e:#}");
+                        let _ = tx.send(std::result::Result::Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))).await;
+                        return;
+                    }
+                }
+            }
+        };
+        first_chunk = false;
+        // Url: máy chủ bỏ qua Range (trả 200 từ đầu) thì bỏ phần đã gửi
+        let mut skip = if matches!(src, Src::Url { .. }) && resp.status().as_u16() == 200 && pos > 0 { pos } else { 0 };
+        let mut body = resp.bytes_stream();
+        let before = pos;
+        loop {
+            match body.next().await {
+                Some(Ok(mut b)) => {
+                    if skip > 0 {
+                        let k = skip.min(b.len() as u64);
+                        skip -= k;
+                        b = b.slice(k as usize..);
+                        if b.is_empty() {
+                            continue;
+                        }
+                    }
+                    if pos + b.len() as u64 > end + 1 {
+                        b = b.slice(..(end + 1 - pos) as usize);
+                    }
+                    throttle(b.len()).await;
+                    pos += b.len() as u64;
+                    if tx.send(Ok(b)).await.is_err() {
+                        return; // AVPlayer đã đóng kết nối (tua, đổi chất lượng)
+                    }
+                    if pos > end {
+                        break;
+                    }
+                }
+                Some(std::result::Result::Err(e)) => {
+                    crate::tlog!("[proxy] đứt ở byte {pos}/{end}: {e}, tải tiếp");
+                    break;
+                }
+                None => break,
+            }
+        }
+        if pos == before {
+            fails += 1;
+            if fails > 6 {
+                let _ = tx.send(std::result::Result::Err(std::io::Error::new(std::io::ErrorKind::Other, "hết lượt thử"))).await;
+                return;
+            }
+            backoff(fails).await;
+        } else {
+            fails = 0;
+        }
+    }
+}
+
+fn channel_body(rx: tokio::sync::mpsc::Receiver<std::result::Result<Bytes, std::io::Error>>) -> Body {
+    Body::from_stream(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|x| (x, rx)) }))
+}
+
 
 // ---------- Ảnh ----------
 
@@ -473,12 +626,36 @@ async fn hls_seg(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>, h:
     valid_id(&id)?;
     let u = parse_allowed(&q.u)?;
     let p = api::player(&core, &id, false).await?;
-    let range = parse_range(&h).and_then(|(a, b)| Some((a, b?)));
-    // Đoạn HLS chỉ vài giây (1–3 MB): tải trọn rồi mới gửi, lỗi thì thử lại.
-    let body = url_bytes(&core, u.as_str(), Some(&ua(&core, &p)), range).await.map_err(fetch_err)?;
-    throttle(body.len()).await;
-    let ctype = if body.first() == Some(&0x47) { "video/mp2t" } else { "video/mp4" };
-    Ok(bytes_response(body, ctype, "max-age=3600"))
+    let src = Src::Url { url: u.to_string(), ua: Some(ua(&core, &p)) };
+    let range = parse_range(&h);
+    let (a, b) = range.unwrap_or((0, None));
+    let mut refreshed = false;
+    let first = open(&core, &src, a, b, &mut refreshed).await?;
+    let hd = first.headers();
+    let len: Option<u64> = hd.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    let ctype = hd.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("video/mp4").to_string();
+    let crange = hd.get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).map(String::from);
+    let upstream_partial = first.status().as_u16() == 206;
+    let Some(len) = len else {
+        // không biết độ dài: chuyển thẳng
+        return Ok(pass(first, None, "max-age=3600"));
+    };
+    if range.is_some() && !upstream_partial {
+        // YouTube bỏ qua Range: trả nguyên tệp, AVPlayer tự xử lý
+        return Ok(pass(first, None, "max-age=3600"));
+    }
+    let end = a + len - 1;
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(pump(core.clone(), src, Some(first), a, end, tx));
+    let mut rb = Response::builder()
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::CACHE_CONTROL, "max-age=3600");
+    rb = match (upstream_partial, crange) {
+        (true, Some(cr)) => rb.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, cr),
+        _ => rb.status(StatusCode::OK),
+    };
+    Ok(rb.body(channel_body(rx)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
 /// Chỉ để thử: TUBE_THROTTLE_KBPS giả lập mạng chậm (chia chung băng thông cho mọi đoạn).
@@ -498,17 +675,6 @@ async fn throttle(len: usize) {
     tokio::time::sleep_until(done.into()).await;
 }
 
-fn bytes_response(body: Bytes, ctype: &str, cache: &str) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, ctype.to_string()),
-            (header::CACHE_CONTROL, cache.to_string()),
-            (header::CONTENT_LENGTH, body.len().to_string()),
-        ],
-        body,
-    )
-        .into_response()
-}
 
 // ---------- DASH -> HLS ----------
 
@@ -565,9 +731,17 @@ async fn dash_seg(State(core): S, Path((id, itag, range)): Path<(String, u32, St
         .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
         .filter(|(a, b)| b >= a && b - a < 64 << 20)
         .ok_or_else(|| Err(StatusCode::BAD_REQUEST, "khoảng byte hỏng".into()))?;
-    let body = itag_range(&core, &id, itag, a, b).await?;
-    throttle(body.len()).await;
-    Ok(bytes_response(body, "video/mp4", "max-age=3600"))
+    let src = Src::Itag { id: id.clone(), itag };
+    let mut refreshed = false;
+    let first = open(&core, &src, a, Some(b), &mut refreshed).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(pump(core.clone(), src, Some(first), a, b, tx));
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::CONTENT_LENGTH, (b - a + 1).to_string())
+        .header(header::CACHE_CONTROL, "max-age=3600")
+        .body(channel_body(rx))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
 // ---------- MP4 liền ----------
@@ -613,34 +787,9 @@ async fn raw(State(core): S, Path((id, itag)): Path<(String, u32)>, h: HeaderMap
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response()));
     }
-    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(2);
-    let core2 = core.clone();
-    tokio::spawn(async move {
-        let mut pos = start;
-        let mut size = FIRST_CHUNK;
-        while pos <= end {
-            let stop = pos.saturating_add(size - 1).min(end);
-            size = CHUNK;
-            let res = itag_range(&core2, &id, itag, pos, stop).await;
-            let msg = match res {
-                Ok(b) => {
-                    let b = b.slice(..((stop - pos + 1) as usize).min(b.len()));
-                    pos += b.len() as u64;
-                    Ok(b)
-                }
-                std::result::Result::Err(e) => {
-                    eprintln!("[proxy] raw {id}/{itag} dừng ở {pos}: {e:#}");
-                    std::result::Result::Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
-                }
-            };
-            let fail = msg.is_err();
-            // AVPlayer đóng kết nối (tua, đổi chất lượng): dừng tải
-            if tx.send(msg).await.is_err() || fail {
-                break;
-            }
-        }
-    });
-    let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|x| (x, rx)) });
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(pump(core.clone(), Src::Itag { id: id.clone(), itag }, None, start, end, tx));
+    let stream = channel_body(rx);
     let mut b = Response::builder()
         .header(header::CONTENT_TYPE, ctype)
         .header(header::ACCEPT_RANGES, "bytes")
@@ -651,7 +800,7 @@ async fn raw(State(core): S, Path((id, itag)): Path<(String, u32)>, h: HeaderMap
     } else {
         b.status(StatusCode::OK)
     };
-    Ok(b.body(Body::from_stream(stream)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
+    Ok(b.body(stream).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
 // ---------- DeArrow ----------
