@@ -1,0 +1,54 @@
+name: Thử phát video
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: "id video"
+        default: "dQw4w9WgXcQ"
+      q:
+        description: "chất lượng"
+        default: "720"
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: cargo-host-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml') }}
+          restore-keys: cargo-host-
+      - name: Build tubecli
+        working-directory: core
+        run: cargo build --release --bin tubecli
+      - name: Lấy nguồn phát, chạy proxy
+        run: |
+          core/target/release/tubecli probe "${{ inputs.id }}" /tmp/src.json "${{ inputs.q }}" > /tmp/proxy.log 2>&1 &
+          for i in $(seq 1 60); do [ -f /tmp/src.json ] && break; sleep 1; done
+          cat /tmp/src.json | head -80
+      - name: Thử AVPlayer với từng nguồn
+        run: |
+          python3 - <<'PY' > /tmp/urls.txt
+          import json
+          d = json.load(open('/tmp/src.json'))
+          seen = set()
+          for mode, r in d.items():
+              for s in (r.get('ok') or {}).get('sources', []):
+                  if s['kind'] in seen: continue
+                  seen.add(s['kind'])
+                  print(s['kind'], s['url'])
+          PY
+          cat /tmp/urls.txt
+          while read kind url; do
+            echo "=== $kind ==="
+            swift tools/avtest.swift "$url" "$kind" 2>&1 | grep -v "^\s*$" | head -400 || true
+          done < /tmp/urls.txt
+      - name: Log proxy
+        if: always()
+        run: tail -300 /tmp/proxy.log

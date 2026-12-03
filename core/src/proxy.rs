@@ -39,7 +39,23 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/raw/:id/:itag", get(raw))
         .route("/dthumb/:id", get(dthumb))
         .route("/subs/:id/:file", get(subs))
+        .layer(axum::middleware::from_fn(log_requests))
         .with_state(core)
+}
+
+/// Ghi log mỗi yêu cầu (đường dẫn rút gọn, Range, mã trả về, thời gian) — để dò lỗi phát.
+async fn log_requests(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path().to_string();
+    let quiet = path.starts_with("/thumb") || path.starts_with("/img") || path.starts_with("/dthumb");
+    let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let q = req.uri().query().map(|q| q.len()).unwrap_or(0);
+    let t = std::time::Instant::now();
+    let resp = next.run(req).await;
+    if !quiet {
+        let len = resp.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).unwrap_or("-").to_string();
+        eprintln!("[req] {} {path} q={q} range={range} len={len} {:.0}ms", resp.status().as_u16(), t.elapsed().as_secs_f64() * 1000.0);
+    }
+    resp
 }
 
 struct Err(StatusCode, String);
