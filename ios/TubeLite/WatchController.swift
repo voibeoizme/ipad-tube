@@ -56,6 +56,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let downloadButton = UIButton(type: .system)
     private let chatButton = UIButton(type: .system)
     private var liked = false
+    private var disliked = false
     private let qualityButton = UIButton(type: .system)
     private let speedButton = UIButton(type: .system)
     private let commentsButton = UIButton(type: .system)
@@ -126,6 +127,13 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         playerView.onPrev = { [weak self] in self?.playPrev() }
         playerView.onFullscreen = { [weak self] in self?.toggleFull() }
         playerView.onSettings = { [weak self] v in self?.playerSettings(from: v) }
+        playerView.onLike = { [weak self] in self?.toggleLike() }
+        playerView.onDislike = { [weak self] in self?.toggleDislike() }
+        playerView.onSave = { [weak self] in self?.toggleLater() }
+        playerView.onShare = { [weak self] v in self?.shareVideo(from: v) }
+        playerView.onMore = { [weak self] v in self?.moreMenu(v) }
+        playerView.onComments = { [weak self] in self?.showCommentsFromFull() }
+        playerView.onOtherVideos = { [weak self] in self?.otherVideos() }
         playerView.onControlsChanged = { [weak self] shown in
             guard let self = self, self.isFull else { return }
             UIView.animate(withDuration: 0.2) { self.segBar.alpha = shown ? 1 : 0 }
@@ -343,8 +351,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             overlay.layer.cornerRadius = 0
             let inset = max(bottom, 12)
             layoutPlayer(CGRect(origin: .zero, size: b.size))
-            segBar.frame = CGRect(x: 20, y: b.height - inset - barH, width: b.width - 40, height: barH)
-            playerView.bottomInset = inset + barH
+            let rowH = PlayerView.actionRowHeight
+            segBar.frame = CGRect(x: 20, y: b.height - inset - rowH - barH, width: b.width - 40, height: barH)
+            playerView.bottomInset = inset + rowH + barH
             scroll.isHidden = true
             chapterLine.alpha = 0
             return
@@ -454,6 +463,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         comments.clear()
         video = v
         liked = false
+        disliked = false
         lastPos = 0
         title = v.title
         playerView.title = v.title
@@ -510,6 +520,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             if let t = d["dateText"] as? String { self.video.dateText = t }
             if let l = d["live"] as? Bool { self.video.live = l }
             self.related = Branding.shared.apply(Library.shared.filter(Video.list(d["related"])))
+            self.playerView.hasNext = self.queueIndex + 1 < self.queue.count || !self.related.isEmpty
             self.chapters = (d["chapters"] as? [[String: Any]] ?? []).compactMap { c in
                 guard let t = (c["t"] as? NSNumber)?.doubleValue else { return nil }
                 return (c["title"] as? String ?? "", t)
@@ -626,6 +637,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         commentsButton.setTitle("Bình luận" + (n.map { " (\(Fmt.count($0)))" } ?? ""), for: .normal)
         commentsButton.isHidden = true // bình luận đã hiện sẵn trong trang
         poster.isHidden = !audioOnly
+        playerView.channel = video.channel
+        let nextV = queueIndex + 1 < queue.count ? queue[queueIndex + 1] : related.first
+        playerView.setActions(liked: liked ? 1 : (disliked ? -1 : 0), saved: Library.shared.isLater(video.id),
+                              nextThumbURL: nextV.flatMap { Core.shared.thumbURL($0.id) })
     }
 
     @objc private func toggleDesc() {
@@ -684,9 +699,57 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     }
 
     /// Thích / bỏ thích trên tài khoản YouTube (cần đăng nhập).
+    @objc private func toggleDislike() {
+        guard Account.shared.signedIn else { toast(self, "Đăng nhập để dùng nút không thích"); return }
+        let kind = disliked ? "removelike" : "dislike"
+        disliked.toggle()
+        if disliked { liked = false }
+        updateButtons()
+        Core.shared.call("like", ["id": video.id, "kind": kind]) { [weak self] r in
+            guard let self = self else { return }
+            if case .failure(let e) = r {
+                self.disliked.toggle()
+                self.updateButtons()
+                toast(self, "Không thực hiện được: \(e.message)")
+            }
+        }
+    }
+
+    private func shareVideo(from v: UIView) {
+        let url = URL(string: "https://youtu.be/\(video.id)")!
+        let s = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        s.popoverPresentationController?.sourceView = v
+        s.popoverPresentationController?.sourceRect = v.bounds
+        present(s, animated: true, completion: nil)
+    }
+
+    /// Nút bình luận ở chế độ toàn màn hình: thoát toàn màn hình rồi cuộn tới bình luận.
+    private func showCommentsFromFull() {
+        if isFull { toggleFull() }
+        view.layoutIfNeeded()
+        let y = min(max(0, comments.frame.minY - 8), max(0, scroll.contentSize.height - scroll.bounds.height))
+        scroll.setContentOffset(CGPoint(x: 0, y: y), animated: true)
+    }
+
+    /// "Video khác" ở chế độ toàn màn hình: chọn nhanh một video đề xuất.
+    private func otherVideos() {
+        let list = (queueIndex + 1 < queue.count ? Array(queue[(queueIndex + 1)...]) : []) + related
+        guard !list.isEmpty else { return }
+        let a = UIAlertController(title: "Video khác", message: nil, preferredStyle: .actionSheet)
+        for v in list.prefix(10) {
+            a.addAction(UIAlertAction(title: v.title, style: .default) { [weak self] _ in self?.switchTo(v) })
+        }
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
+        a.popoverPresentationController?.sourceView = playerView
+        a.popoverPresentationController?.sourceRect = CGRect(x: playerView.bounds.maxX - 120, y: playerView.bounds.maxY - 60, width: 100, height: 40)
+        present(a, animated: true, completion: nil)
+    }
+
     @objc private func toggleLike() {
+        guard Account.shared.signedIn else { toast(self, "Đăng nhập để thích video"); return }
         let kind = liked ? "removelike" : "like"
         liked.toggle()
+        if liked { disliked = false }
         updateButtons()
         Core.shared.call("like", ["id": video.id, "kind": kind]) { [weak self] r in
             guard let self = self else { return }
@@ -740,7 +803,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         present(sheet: a, from: chaptersButton)
     }
 
-    @objc private func moreMenu(_ sender: UIBarButtonItem) {
+    @objc private func moreMenu(_ sender: Any) {
         let a = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         a.addAction(UIAlertAction(title: loop ? "Tắt lặp lại" : "Lặp lại video", style: .default) { [weak self] _ in
             self?.loop.toggle()
@@ -772,7 +835,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             })
         }
         a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        a.popoverPresentationController?.barButtonItem = sender
+        if let b = sender as? UIBarButtonItem {
+            a.popoverPresentationController?.barButtonItem = b
+        } else if let v = sender as? UIView {
+            a.popoverPresentationController?.sourceView = v
+            a.popoverPresentationController?.sourceRect = v.bounds
+        }
         present(a, animated: true, completion: nil)
     }
 

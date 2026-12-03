@@ -238,4 +238,86 @@ enum Icons {
             s.draw(at: CGPoint(x: 13 - sz.width / 2, y: 13 - sz.height / 2))
         }.withRenderingMode(.alwaysTemplate)
     }
+
+    static func chevronDown() -> UIImage {
+        return draw(28) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 6, y: 10)); p.addLine(to: CGPoint(x: 14, y: 18)); p.addLine(to: CGPoint(x: 22, y: 10))
+            p.lineWidth = 2.6; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    private static func thumbPath(down: Bool) -> UIBezierPath {
+        let p = UIBezierPath()
+        // ngón cái hướng lên; lật dọc cho "không thích"
+        p.move(to: CGPoint(x: 9, y: 12)); p.addLine(to: CGPoint(x: 13, y: 4))
+        p.addQuadCurve(to: CGPoint(x: 16, y: 7), controlPoint: CGPoint(x: 16.5, y: 4))
+        p.addLine(to: CGPoint(x: 15, y: 11)); p.addLine(to: CGPoint(x: 21, y: 11))
+        p.addQuadCurve(to: CGPoint(x: 22.5, y: 13.5), controlPoint: CGPoint(x: 23, y: 11.5))
+        p.addLine(to: CGPoint(x: 20.5, y: 21)); p.addQuadCurve(to: CGPoint(x: 18.5, y: 22.5), controlPoint: CGPoint(x: 20, y: 22.5))
+        p.addLine(to: CGPoint(x: 9, y: 22.5)); p.close()
+        p.append(UIBezierPath(rect: CGRect(x: 3.5, y: 12, width: 5.5, height: 10.5)))
+        if down {
+            p.apply(CGAffineTransform(scaleX: 1, y: -1).concatenating(CGAffineTransform(translationX: 0, y: 26)))
+        }
+        return p
+    }
+
+    static func thumbUp(filled: Bool) -> UIImage {
+        return draw(26) { _ in
+            let p = thumbPath(down: false)
+            p.lineWidth = 1.8; p.lineJoinStyle = .round
+            if filled { p.fill() } else { p.stroke() }
+        }
+    }
+
+    static func thumbDown(filled: Bool) -> UIImage {
+        return draw(26) { _ in
+            let p = thumbPath(down: true)
+            p.lineWidth = 1.8; p.lineJoinStyle = .round
+            if filled { p.fill() } else { p.stroke() }
+        }
+    }
+
+    static func comment() -> UIImage {
+        return draw(26) { _ in
+            let p = UIBezierPath(roundedRect: CGRect(x: 3, y: 4, width: 20, height: 14), cornerRadius: 3)
+            p.lineWidth = 1.8; p.stroke()
+            let t = UIBezierPath()
+            t.move(to: CGPoint(x: 8, y: 18)); t.addLine(to: CGPoint(x: 8, y: 23)); t.addLine(to: CGPoint(x: 13, y: 18))
+            t.lineWidth = 1.8; t.lineJoinStyle = .round; t.stroke()
+            for y in [9.0, 13.0] as [CGFloat] {
+                let l = UIBezierPath(); l.move(to: CGPoint(x: 8, y: y)); l.addLine(to: CGPoint(x: 18, y: y))
+                l.lineWidth = 1.6; l.lineCapStyle = .round; l.stroke()
+            }
+        }
+    }
+
+    static func bookmark(filled: Bool) -> UIImage {
+        return draw(26) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 6.5, y: 3.5)); p.addLine(to: CGPoint(x: 19.5, y: 3.5)); p.addLine(to: CGPoint(x: 19.5, y: 22.5))
+            p.addLine(to: CGPoint(x: 13, y: 17.5)); p.addLine(to: CGPoint(x: 6.5, y: 22.5)); p.close()
+            p.lineWidth = 1.8; p.lineJoinStyle = .round
+            if filled { p.fill() } else { p.stroke() }
+        }
+    }
+
+    static func share() -> UIImage {
+        return draw(26) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 15, y: 4)); p.addLine(to: CGPoint(x: 23, y: 11.5)); p.addLine(to: CGPoint(x: 15, y: 19))
+            p.addLine(to: CGPoint(x: 15, y: 15)); p.addQuadCurve(to: CGPoint(x: 3, y: 22), controlPoint: CGPoint(x: 6, y: 14))
+            p.addQuadCurve(to: CGPoint(x: 15, y: 8), controlPoint: CGPoint(x: 5, y: 8)); p.close()
+            p.lineWidth = 1.8; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func moreH() -> UIImage {
+        return draw(26) { c in
+            for x in [6.0, 13.0, 20.0] as [CGFloat] {
+                c.fillEllipse(in: CGRect(x: x - 2, y: 11, width: 4, height: 4))
+            }
+        }
+    }
 }

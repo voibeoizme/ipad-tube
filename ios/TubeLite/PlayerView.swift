@@ -18,6 +18,40 @@ final class PlayerView: UIView {
     private let gearButton = UIButton(type: .custom)
     private let timeLabel = UILabel()
     private let titleLabel = UILabel()
+    // toàn màn hình (như YouTube): nút thu nhỏ ở góc trái, tên kênh, công tắc tự phát,
+    // hàng nút thích / không thích / bình luận / lưu / chia sẻ / thêm, "Video khác"
+    private let downButton = UIButton(type: .custom)
+    private let channelLabel = UILabel()
+    private let autoSwitch = UISwitch()
+    private let actionRow = UIView()
+    private let likeB = UIButton(type: .custom)
+    private let dislikeB = UIButton(type: .custom)
+    private let commentB = UIButton(type: .custom)
+    private let saveB = UIButton(type: .custom)
+    private let shareB = UIButton(type: .custom)
+    private let moreB = UIButton(type: .custom)
+    private let nextLabel = UILabel()
+    private let nextThumb = UIImageView()
+    private let nextB = UIButton(type: .custom)
+    static let actionRowHeight: CGFloat = 56
+    var onLike: (() -> Void)?
+    var onDislike: (() -> Void)?
+    var onComments: (() -> Void)?
+    var onSave: (() -> Void)?
+    var onShare: ((UIView) -> Void)?
+    var onMore: ((UIView) -> Void)?
+    var onOtherVideos: (() -> Void)?
+    var channel: String? { didSet { channelLabel.text = channel.map { "@" + $0.replacingOccurrences(of: " ", with: "") } } }
+    /// Trạng thái hàng nút: đã thích (1), không thích (-1), đã lưu.
+    func setActions(liked: Int, saved: Bool, nextThumbURL: URL?) {
+        likeB.setImage(liked == 1 ? Icons.thumbUp(filled: true) : Icons.thumbUp(filled: false), for: .normal)
+        dislikeB.setImage(liked == -1 ? Icons.thumbDown(filled: true) : Icons.thumbDown(filled: false), for: .normal)
+        saveB.setImage(Icons.bookmark(filled: saved), for: .normal)
+        nextThumb.isHidden = nextThumbURL == nil
+        nextLabel.isHidden = nextThumbURL == nil
+        nextB.isHidden = nextThumbURL == nil
+        if let u = nextThumbURL { nextThumb.setRemote(u) }
+    }
     private let rippleLeft = PaddedLabel()
     private let rippleRight = PaddedLabel()
     private let zoomLabel = PaddedLabel()
@@ -37,6 +71,8 @@ final class PlayerView: UIView {
         didSet {
             fullButton.setImage(isFullscreen ? Icons.exitFullscreen() : Icons.fullscreen(), for: .normal)
             titleLabel.isHidden = !isFullscreen
+            for v in [downButton, channelLabel, autoSwitch, actionRow] as [UIView] { v.isHidden = !isFullscreen }
+            autoSwitch.isOn = Library.shared.autoplay
             setNeedsLayout()
         }
     }
@@ -88,6 +124,39 @@ final class PlayerView: UIView {
         titleLabel.textColor = .white
         titleLabel.isHidden = true
         controls.addSubview(titleLabel)
+        downButton.setImage(Icons.chevronDown(), for: .normal)
+        downButton.tintColor = .white
+        downButton.addTarget(self, action: #selector(fullTap), for: .touchUpInside)
+        controls.addSubview(downButton)
+        channelLabel.font = UIFont.systemFont(ofSize: 14)
+        channelLabel.textColor = UIColor(white: 1, alpha: 0.75)
+        controls.addSubview(channelLabel)
+        autoSwitch.onTintColor = UIColor(white: 0.55, alpha: 1)
+        autoSwitch.isOn = Library.shared.autoplay
+        autoSwitch.addTarget(self, action: #selector(autoChanged), for: .valueChanged)
+        controls.addSubview(autoSwitch)
+        for (b, sel) in [(likeB, #selector(likeTap)), (dislikeB, #selector(dislikeTap)), (commentB, #selector(commentTap)),
+                         (saveB, #selector(saveTap)), (shareB, #selector(shareTap)), (moreB, #selector(moreTap))] as [(UIButton, Selector)] {
+            b.tintColor = .white
+            b.addTarget(self, action: sel, for: .touchUpInside)
+            actionRow.addSubview(b)
+        }
+        commentB.setImage(Icons.comment(), for: .normal)
+        shareB.setImage(Icons.share(), for: .normal)
+        moreB.setImage(Icons.moreH(), for: .normal)
+        nextLabel.text = "Video khác"
+        nextLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
+        nextLabel.textColor = .white
+        nextThumb.contentMode = .scaleAspectFill
+        nextThumb.clipsToBounds = true
+        nextThumb.layer.cornerRadius = 8
+        nextThumb.layer.borderColor = UIColor.white.cgColor
+        nextThumb.layer.borderWidth = 2
+        nextB.addTarget(self, action: #selector(otherTap), for: .touchUpInside)
+        [nextLabel, nextThumb, nextB].forEach { actionRow.addSubview($0) }
+        actionRow.isHidden = true
+        controls.addSubview(actionRow)
+        setActions(liked: 0, saved: false, nextThumbURL: nil)
         addSubview(controls)
 
         for l in [rippleLeft, rippleRight, zoomLabel] {
@@ -221,6 +290,17 @@ final class PlayerView: UIView {
     }
 
     @objc private func prevTap() { onPrev?() }
+    @objc private func likeTap() { onLike?(); showControls() }
+    @objc private func dislikeTap() { onDislike?(); showControls() }
+    @objc private func commentTap() { onComments?() }
+    @objc private func saveTap() { onSave?(); showControls() }
+    @objc private func shareTap() { onShare?(shareB); showControls(autoHide: false) }
+    @objc private func moreTap() { onMore?(moreB); showControls(autoHide: false) }
+    @objc private func otherTap() { onOtherVideos?() }
+    @objc private func autoChanged() {
+        Library.shared.autoplay = autoSwitch.isOn
+        showControls()
+    }
     @objc private func nextTap() { onNext?() }
     @objc private func fullTap() { onFullscreen?(); showControls() }
     @objc private func gearTap() { onSettings?(gearButton); showControls(autoHide: false) }
@@ -293,8 +373,30 @@ final class PlayerView: UIView {
         timeLabel.frame = CGRect(x: pad + 8, y: bottom - 22 - timeLabel.bounds.height / 2, width: timeLabel.bounds.width, height: timeLabel.bounds.height)
         let topY: CGFloat = isFullscreen ? max(safeAreaInsets.top, 16) : 4
         gearButton.frame = CGRect(x: b.width - 44 - pad, y: topY, width: 44, height: 44)
-        ccButton.frame = CGRect(x: gearButton.frame.minX - 44, y: topY, width: 44, height: 44)
-        titleLabel.frame = CGRect(x: pad + 8, y: topY, width: max(0, ccButton.frame.minX - pad - 16), height: 44)
+        ccButton.frame = CGRect(x: gearButton.frame.minX - (isFullscreen ? 56 : 44), y: topY, width: 44, height: 44)
+        if isFullscreen {
+            let sw = autoSwitch.bounds.size
+            autoSwitch.frame.origin = CGPoint(x: ccButton.frame.minX - 16 - sw.width, y: topY + (44 - sw.height) / 2)
+            downButton.frame = CGRect(x: pad, y: topY, width: 44, height: 44)
+            let tx = downButton.frame.maxX + 12
+            let tw = max(0, autoSwitch.frame.minX - tx - 16)
+            titleLabel.frame = CGRect(x: tx, y: topY, width: tw, height: 26)
+            channelLabel.frame = CGRect(x: tx, y: titleLabel.frame.maxY, width: tw, height: 20)
+            let rh = PlayerView.actionRowHeight
+            actionRow.frame = CGRect(x: 0, y: b.height - max(safeAreaInsets.bottom, 12) - rh, width: b.width, height: rh)
+            var x = pad + 8
+            for btn in [likeB, dislikeB, commentB, saveB, shareB, moreB] {
+                btn.frame = CGRect(x: x, y: 4, width: 48, height: 48)
+                x += 56
+            }
+            let th: CGFloat = 44, tw2: CGFloat = 78
+            nextThumb.frame = CGRect(x: b.width - pad - 8 - tw2, y: (rh - th) / 2, width: tw2, height: th)
+            nextLabel.sizeToFit()
+            nextLabel.frame.origin = CGPoint(x: nextThumb.frame.minX - 12 - nextLabel.bounds.width, y: (rh - nextLabel.bounds.height) / 2)
+            nextB.frame = CGRect(x: nextLabel.frame.minX, y: 0, width: nextThumb.frame.maxX - nextLabel.frame.minX, height: rh)
+        } else {
+            titleLabel.frame = CGRect(x: pad + 8, y: topY, width: max(0, ccButton.frame.minX - pad - 16), height: 44)
+        }
         for (l, cx) in [(rippleLeft, b.width / 6), (rippleRight, b.width * 5 / 6), (zoomLabel, b.midX)] {
             let s = l.sizeThatFits(CGSize(width: 300, height: 60))
             l.frame = CGRect(x: cx - s.width / 2, y: l === zoomLabel ? 24 : b.midY - s.height / 2, width: s.width, height: s.height)
