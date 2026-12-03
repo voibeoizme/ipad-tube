@@ -140,6 +140,8 @@ final class CommentView: UIView {
     private var expanded = false
     private var loadingReplies = false
     private let indent: Bool
+    /// Thu gọn: ép phần phản hồi cao 0 (chỉ ẩn thì vẫn giữ chỗ, để lại khoảng trống).
+    private var collapse: NSLayoutConstraint!
 
     init(_ c: [String: Any], indent: Bool = false) {
         self.indent = indent
@@ -187,6 +189,7 @@ final class CommentView: UIView {
         self.replies.axis = .vertical
         self.replies.spacing = 0
         self.replies.isHidden = true
+        self.replies.clipsToBounds = true
         moreReplies.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         moreReplies.setTitleColor(UIColor(hex: 0x3ea6ff), for: .normal)
         moreReplies.contentHorizontalAlignment = .left
@@ -219,6 +222,8 @@ final class CommentView: UIView {
             self.replies.trailingAnchor.constraint(equalTo: trailingAnchor),
             self.replies.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
+        collapse = self.replies.heightAnchor.constraint(equalToConstant: 0)
+        collapse.isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -236,7 +241,10 @@ final class CommentView: UIView {
         expanded.toggle()
         setFoot(expanded)
         replies.isHidden = !expanded
+        collapse.isActive = !expanded
         if expanded && replies.arrangedSubviews.isEmpty { loadReplies() }
+        setNeedsLayout()
+        invalidateIntrinsicContentSize()
         onLayout?()
     }
 
