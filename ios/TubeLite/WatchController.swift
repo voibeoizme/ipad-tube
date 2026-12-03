@@ -39,6 +39,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let host = UIView()
     /// Cột phải (ngang, iPad): hàng chờ + video liên quan.
     private let side = UIStackView()
+    /// Cột phải cuộn riêng (video cố định, mô tả/bình luận và đề xuất cuộn độc lập như YouTube iPad).
+    private let sideScroll = UIScrollView()
     private var twoColumns = false
     /// Bình luận hiện sẵn trong trang.
     private let comments = InlineComments()
@@ -164,12 +166,15 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         scroll.alwaysBounceVertical = true
         scroll.indicatorStyle = Theme.dark ? .white : .black
         view.addSubview(scroll)
-        scroll.addSubview(host)
+        view.addSubview(host)
         scroll.contentInsetAdjustmentBehavior = .never
-        scroll.delaysContentTouches = false
+        sideScroll.contentInsetAdjustmentBehavior = .never
+        sideScroll.alwaysBounceVertical = true
+        sideScroll.indicatorStyle = scroll.indicatorStyle
         side.axis = .vertical
         side.spacing = 10
-        scroll.addSubview(side)
+        sideScroll.addSubview(side)
+        view.addSubview(sideScroll)
         stack.axis = .vertical
         stack.spacing = 10
         stack.isLayoutMarginsRelativeArrangement = true
@@ -332,7 +337,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         let bottom = view.safeAreaInsets.bottom
         let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
         if isFull {
-            if host.superview !== view { view.addSubview(host) }
+            sideScroll.isHidden = true
             host.frame = b
             playerView.layer.cornerRadius = 0
             overlay.layer.cornerRadius = 0
@@ -344,42 +349,45 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             chapterLine.alpha = 0
             return
         }
-        if host.superview !== scroll { scroll.addSubview(host) }
         scroll.isHidden = false
         chapterLine.alpha = 1
         segBar.alpha = 1
         playerView.bottomInset = 0
-        scroll.frame = CGRect(x: 0, y: top, width: b.width, height: b.height - top)
-        scroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
 
-        // Ngang trên iPad: hai cột như YouTube (video + thông tin bên trái, đề xuất bên phải).
+        // Video cố định ở trên. Ngang trên iPad: hai cột như YouTube, phần dưới video
+        // (mô tả, bình luận) và cột đề xuất bên phải cuộn riêng.
         let wide = b.width >= 900
         if wide != twoColumns { setColumns(wide) }
+        sideScroll.isHidden = !wide
         let m: CGFloat = wide ? 20 : 0
         let sideW: CGFloat = wide ? min(400, floor(b.width * 0.36)) : 0
         let leftW = wide ? b.width - sideW - m * 3 : b.width
         var ph = round(leftW * 9 / 16)
-        if !wide && b.width > b.height { ph = min(ph, (b.height - top - bottom) * 0.72) }
+        if b.width > b.height { ph = min(ph, (b.height - top - bottom) * (wide ? 0.62 : 0.72)) }
+        let pw = wide ? round(min(leftW, ph * 16 / 9)) : leftW
         let chH: CGFloat = chapterLine.isHidden ? 0 : 30
-        host.frame = CGRect(x: m, y: wide ? 12 : 0, width: leftW, height: ph + barH + chH)
-        layoutPlayer(CGRect(x: 0, y: 0, width: leftW, height: ph))
+        host.frame = CGRect(x: m, y: top + (wide ? 12 : 0), width: leftW, height: ph + barH + chH)
+        layoutPlayer(CGRect(x: (leftW - pw) / 2, y: 0, width: pw, height: ph))
         playerView.layer.cornerRadius = wide ? 12 : 0
         overlay.layer.cornerRadius = playerView.layer.cornerRadius
         overlay.clipsToBounds = true
         segBar.frame = CGRect(x: 0, y: ph, width: leftW, height: barH)
         chapterLine.frame = CGRect(x: 0, y: ph + barH, width: leftW, height: chH)
 
+        scroll.frame = CGRect(x: m, y: host.frame.maxY, width: leftW, height: b.height - host.frame.maxY)
+        scroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
         let sz = stack.systemLayoutSizeFitting(CGSize(width: leftW, height: 0),
                                                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-        stack.frame = CGRect(x: m, y: host.frame.maxY, width: leftW, height: sz.height)
-        var contentH = stack.frame.maxY
+        stack.frame = CGRect(x: 0, y: 0, width: leftW, height: sz.height)
+        scroll.contentSize = CGSize(width: leftW, height: sz.height + bottom)
         if wide {
+            sideScroll.frame = CGRect(x: m * 2 + leftW, y: top, width: sideW, height: b.height - top)
+            sideScroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
             let ss = side.systemLayoutSizeFitting(CGSize(width: sideW, height: 0),
                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-            side.frame = CGRect(x: m * 2 + leftW, y: 12, width: sideW, height: ss.height)
-            contentH = max(contentH, side.frame.maxY + 30)
+            side.frame = CGRect(x: 0, y: 12, width: sideW, height: ss.height)
+            sideScroll.contentSize = CGSize(width: sideW, height: side.frame.maxY + 24 + bottom)
         }
-        scroll.contentSize = CGSize(width: b.width, height: contentH + bottom)
     }
 
     /// Trình phát và lớp phủ (đang tải, nút bỏ qua) trong khung `pf` của `host`.
@@ -475,6 +483,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         renderInfo()
         updateButtons()
         scroll.setContentOffset(.zero, animated: false)
+        sideScroll.setContentOffset(.zero, animated: false)
         loadDetails()
         loadSponsor()
         loadVotes()
@@ -778,7 +787,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private func seek(to t: Double, scrollTop: Bool = true) {
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
         if player.rate == 0 { player.playImmediately(atRate: speed) }
-        if scrollTop { scroll.setContentOffset(.zero, animated: true) }
+        _ = scrollTop // video cố định ở trên: không cần cuộn về đầu
         segBar.position = t
         playerView.update(time: t, duration: segBar.duration)
     }
