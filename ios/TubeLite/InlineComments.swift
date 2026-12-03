@@ -1,0 +1,201 @@
+import UIKit
+
+/// Bình luận hiện sẵn ngay trong trang xem (như YouTube): tiêu đề "N bình luận",
+/// chọn Hàng đầu / Mới nhất, cuộn tới cuối trang thì tự tải thêm.
+final class InlineComments: UIStackView, UITextViewDelegate {
+    private let header = UIStackView()
+    private let countLabel = UILabel()
+    private let seg = UISegmentedControl(items: ["Hàng đầu", "Mới nhất"])
+    private let list = UIStackView()
+    private let status = UILabel()
+    private var pagers: [Int?] = [nil, nil]
+    private var pager: Int?
+    private var loading = false
+    private var token = 0
+    var onSeek: ((Double) -> Void)?
+    var onReplies: ((Int, [String: Any]) -> Void)?
+    var onLayout: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        axis = .vertical
+        spacing = 6
+        header.axis = .horizontal
+        header.spacing = 16
+        header.alignment = .center
+        countLabel.font = UIFont.systemFont(ofSize: 18, weight: .bold)
+        countLabel.textColor = Theme.text
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        seg.selectedSegmentIndex = 0
+        seg.addTarget(self, action: #selector(switched), for: .valueChanged)
+        header.addArrangedSubview(countLabel)
+        header.addArrangedSubview(seg)
+        header.addArrangedSubview(UIView())
+        addArrangedSubview(header)
+        list.axis = .vertical
+        list.spacing = 0
+        addArrangedSubview(list)
+        status.font = UIFont.systemFont(ofSize: 14)
+        status.textColor = Theme.sub
+        status.textAlignment = .center
+        status.numberOfLines = 0
+        status.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        addArrangedSubview(status)
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    /// Mở bình luận của video mới (`top`/`latest`: mã trang của lõi).
+    func reset(count: Double?, top: Int?, latest: Int?) {
+        token += 1
+        loading = false
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        pagers = [top, latest]
+        seg.selectedSegmentIndex = 0
+        seg.isHidden = latest == nil
+        countLabel.text = count.map { "\(Fmt.full($0)) bình luận" } ?? "Bình luận"
+        pager = top
+        isHidden = false
+        status.text = top == nil ? "Bình luận đã bị tắt." : "Đang tải bình luận…"
+        loadMore()
+    }
+
+    func clear() {
+        token += 1
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        pager = nil
+        status.text = "Đang tải bình luận…"
+        countLabel.text = "Bình luận"
+    }
+
+    @objc private func switched() {
+        token += 1
+        loading = false
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        pager = pagers[seg.selectedSegmentIndex]
+        status.text = "Đang tải bình luận…"
+        onLayout?()
+        loadMore()
+    }
+
+    /// Gọi khi cuộn gần cuối trang.
+    func loadMore() {
+        guard let p = pager, !loading else { return }
+        loading = true
+        let t = token
+        Core.shared.call("more", ["pager": p]) { [weak self] r in
+            guard let self = self, t == self.token else { return }
+            self.loading = false
+            switch r {
+            case .success(let v):
+                let d = v as? [String: Any] ?? [:]
+                self.pager = d["pager"] as? Int
+                let lib = Library.shared
+                let items = (d["items"] as? [[String: Any]] ?? []).filter { !lib.isBlocked(channelId: $0["authorId"] as? String) }
+                for c in items {
+                    let row = CommentView(c)
+                    row.body.delegate = self
+                    row.onReplies = { [weak self] in
+                        if let r = c["replies"] as? Int { self?.onReplies?(r, c) }
+                    }
+                    self.list.addArrangedSubview(row)
+                }
+                if self.list.arrangedSubviews.isEmpty {
+                    self.status.text = self.pager == nil ? "Chưa có bình luận." : "Đang tải bình luận…"
+                    if self.pager != nil { self.loadMore() }
+                } else {
+                    self.status.text = self.pager == nil ? "" : "Đang tải thêm…"
+                }
+                self.status.isHidden = self.status.text?.isEmpty ?? true
+                self.onLayout?()
+            case .failure(let e):
+                self.status.text = e.message
+                self.onLayout?()
+            }
+        }
+    }
+
+    func textView(_ textView: UITextView, shouldInteractWith url: URL, in range: NSRange, interaction: UITextItemInteraction) -> Bool {
+        if url.scheme == "tube-seek", let t = Double(url.host ?? "") {
+            onSeek?(t)
+            return false
+        }
+        return true
+    }
+}
+
+/// Một bình luận: ảnh tròn, tên · thời gian, nội dung, lượt thích, số trả lời.
+final class CommentView: UIView {
+    let avatar = UIImageView()
+    let head = UILabel()
+    let body = UITextView()
+    let foot = UIButton(type: .custom)
+    var onReplies: (() -> Void)?
+
+    init(_ c: [String: Any]) {
+        super.init(frame: .zero)
+        avatar.layer.cornerRadius = 18
+        avatar.clipsToBounds = true
+        avatar.contentMode = .scaleAspectFill
+        avatar.backgroundColor = VideoCell.color(for: c["authorId"] as? String ?? "")
+        avatar.setRemote(Core.shared.imageURL(c["avatar"] as? String))
+        head.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        head.textColor = Theme.sub
+        head.numberOfLines = 1
+        var h = c["author"] as? String ?? ""
+        if c["byOwner"] as? Bool == true { h += " ✓" }
+        if let d = c["date"] as? String, !d.isEmpty { h += " · \(d)" }
+        if c["pinned"] as? Bool == true { h = "📌 " + h }
+        head.text = h
+        body.isEditable = false
+        body.isScrollEnabled = false
+        body.backgroundColor = .clear
+        body.textContainerInset = .zero
+        body.textContainer.lineFragmentPadding = 0
+        body.linkTextAttributes = [.foregroundColor: Theme.accent]
+        body.attributedText = linkify(c["text"] as? String ?? "", font: UIFont.systemFont(ofSize: 15), color: Theme.text, link: Theme.accent)
+        var f: [String] = []
+        if let l = (c["likes"] as? NSNumber)?.doubleValue, l > 0 { f.append("👍 \(Fmt.count(l))") }
+        if c["hearted"] as? Bool == true { f.append("❤︎") }
+        let replies = (c["replyCount"] as? NSNumber)?.intValue ?? 0
+        foot.titleLabel?.font = UIFont.systemFont(ofSize: 13)
+        foot.setTitleColor(Theme.sub, for: .normal)
+        foot.contentHorizontalAlignment = .left
+        var text = f.joined(separator: "   ")
+        if replies > 0 {
+            text += (text.isEmpty ? "" : "   ")
+            let a = NSMutableAttributedString(string: text, attributes: [.foregroundColor: Theme.sub, .font: UIFont.systemFont(ofSize: 13)])
+            a.append(NSAttributedString(string: "\(replies) phản hồi ›", attributes: [.foregroundColor: UIColor(hex: 0x3ea6ff), .font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
+            foot.setAttributedTitle(a, for: .normal)
+            foot.addTarget(self, action: #selector(repliesTap), for: .touchUpInside)
+        } else {
+            foot.setTitle(text, for: .normal)
+            foot.isUserInteractionEnabled = false
+        }
+        for v in [avatar, head, body, foot] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            avatar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            avatar.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            avatar.widthAnchor.constraint(equalToConstant: 36),
+            avatar.heightAnchor.constraint(equalToConstant: 36),
+            head.topAnchor.constraint(equalTo: avatar.topAnchor),
+            head.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 12),
+            head.trailingAnchor.constraint(equalTo: trailingAnchor),
+            body.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 4),
+            body.leadingAnchor.constraint(equalTo: head.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor),
+            foot.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 2),
+            foot.leadingAnchor.constraint(equalTo: head.leadingAnchor),
+            foot.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            foot.heightAnchor.constraint(equalToConstant: f.isEmpty && replies == 0 ? 4 : 30),
+            foot.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func repliesTap() { onReplies?() }
+}

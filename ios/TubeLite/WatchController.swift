@@ -3,7 +3,7 @@ import AVFoundation
 import AVKit
 
 /// Màn hình xem video.
-final class WatchController: UIViewController, UITextViewDelegate {
+final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewDelegate {
     private var video: Video
     private var startAt: Double?
     private var resumeAt: Double = 0
@@ -40,6 +40,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
     /// Cột phải (ngang, iPad): hàng chờ + video liên quan.
     private let side = UIStackView()
     private var twoColumns = false
+    /// Bình luận hiện sẵn trong trang.
+    private let comments = InlineComments()
     private let titleLabel = UILabel()
     private let metaLabel = UILabel()
     private let channelButton = UIButton(type: .custom)
@@ -270,8 +272,18 @@ final class WatchController: UIViewController, UITextViewDelegate {
             stack.addArrangedSubview(l)
             stack.addArrangedSubview(s)
         }
+        stack.addArrangedSubview(comments)
         stack.setCustomSpacing(18, after: descBox)
         stack.setCustomSpacing(18, after: queueStack)
+        stack.setCustomSpacing(18, after: relatedStack)
+        comments.onSeek = { [weak self] t in self?.seek(to: t) }
+        comments.onLayout = { [weak self] in self?.view.setNeedsLayout() }
+        comments.onReplies = { [weak self] r, c in
+            let vc = CommentsController(replies: r, parent: c)
+            vc.onSeek = { t in self?.seek(to: t) }
+            self?.navigationController?.pushViewController(vc, animated: true)
+        }
+        scroll.delegate = self
         relatedTitle.text = "Video liên quan"
 
         // Trình phát
@@ -388,12 +400,17 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private func setColumns(_ two: Bool) {
         twoColumns = two
         let moving: [UIView] = [queueTitle, queueStack, relatedTitle, relatedStack]
-        for v in moving {
+        for v in moving + [comments] {
             (v.superview as? UIStackView)?.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
+        // hai cột: bình luận ngay dưới mô tả (cột trái); một cột: sau video liên quan
         let target = two ? side : stack
+        if two { stack.addArrangedSubview(comments) }
         moving.forEach { target.addArrangedSubview($0) }
+        if !two { stack.addArrangedSubview(comments) }
+        stack.setCustomSpacing(18, after: descBox)
+        stack.setCustomSpacing(18, after: relatedStack)
         if !two { stack.setCustomSpacing(18, after: queueStack) } else { side.setCustomSpacing(18, after: queueStack) }
         side.isHidden = !two
     }
@@ -426,6 +443,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
     private func load(_ v: Video, start: Double?) {
         saveProgress(force: true)
         reportProgress(stop: true)
+        comments.clear()
         video = v
         liked = false
         lastPos = 0
@@ -469,6 +487,8 @@ final class WatchController: UIViewController, UITextViewDelegate {
             guard let self = self, self.video.id == id else { return }
             guard case .success(let v) = r, let d = v as? [String: Any] else { return }
             self.details = d
+            self.comments.reset(count: (d["commentCount"] as? NSNumber)?.doubleValue,
+                                top: d["topComments"] as? Int, latest: d["latestComments"] as? Int)
             if let t = d["title"] as? String, !t.isEmpty { self.video.title = t; self.title = t }
             if let c = d["channel"] as? String { self.video.channel = c }
             if let c = d["channelId"] as? String {
@@ -514,6 +534,11 @@ final class WatchController: UIViewController, UITextViewDelegate {
             self.votes = v as? [String: Any]
             self.renderInfo()
         }
+    }
+
+    func scrollViewDidScroll(_ s: UIScrollView) {
+        guard s === scroll else { return }
+        if s.contentOffset.y + s.bounds.height > s.contentSize.height - 800 { comments.loadMore() }
     }
 
     // MARK: Hiển thị
@@ -590,7 +615,7 @@ final class WatchController: UIViewController, UITextViewDelegate {
         chaptersButton.isHidden = chapters.isEmpty
         let n = (details["commentCount"] as? NSNumber)?.doubleValue
         commentsButton.setTitle("Bình luận" + (n.map { " (\(Fmt.count($0)))" } ?? ""), for: .normal)
-        commentsButton.isHidden = details["topComments"] == nil || details["topComments"] is NSNull
+        commentsButton.isHidden = true // bình luận đã hiện sẵn trong trang
         poster.isHidden = !audioOnly
     }
 
