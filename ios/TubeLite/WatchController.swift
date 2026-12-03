@@ -817,7 +817,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             let t = Int(self.player.currentTime().seconds.isFinite ? self.player.currentTime().seconds : 0)
             guard let url = URL(string: "https://youtu.be/\(self.video.id)" + (t > 5 ? "?t=\(t)" : "")) else { return }
             let s = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            s.popoverPresentationController?.barButtonItem = sender
+            if let b = sender as? UIBarButtonItem {
+                s.popoverPresentationController?.barButtonItem = b
+            } else if let v = sender as? UIView {
+                s.popoverPresentationController?.sourceView = v
+                s.popoverPresentationController?.sourceRect = v.bounds
+            }
             self.present(s, animated: true, completion: nil)
         })
         a.addAction(UIAlertAction(title: "Bản chép lời (.txt / .srt)", style: .default) { [weak self] _ in
