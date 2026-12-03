@@ -71,7 +71,7 @@ final class PlayerView: UIView {
         didSet {
             fullButton.setImage(isFullscreen ? Icons.exitFullscreen() : Icons.fullscreen(), for: .normal)
             titleLabel.isHidden = !isFullscreen
-            for v in [downButton, channelLabel, autoSwitch, actionRow] as [UIView] { v.isHidden = !isFullscreen }
+            for v in [downButton, channelLabel, actionRow] as [UIView] { v.isHidden = !isFullscreen }
             autoSwitch.isOn = Library.shared.autoplay
             setNeedsLayout()
         }
@@ -133,6 +133,8 @@ final class PlayerView: UIView {
         controls.addSubview(channelLabel)
         autoSwitch.onTintColor = UIColor(white: 0.55, alpha: 1)
         autoSwitch.isOn = Library.shared.autoplay
+        autoSwitch.thumbTintColor = .white
+        autoSwitch.accessibilityLabel = "Tự phát"
         autoSwitch.addTarget(self, action: #selector(autoChanged), for: .valueChanged)
         controls.addSubview(autoSwitch)
         for (b, sel) in [(likeB, #selector(likeTap)), (dislikeB, #selector(dislikeTap)), (commentB, #selector(commentTap)),
@@ -299,6 +301,12 @@ final class PlayerView: UIView {
     @objc private func otherTap() { onOtherVideos?() }
     @objc private func autoChanged() {
         Library.shared.autoplay = autoSwitch.isOn
+        zoomLabel.text = autoSwitch.isOn ? "Tự phát đang bật" : "Tự phát đang tắt"
+        setNeedsLayout()
+        layoutIfNeeded()
+        zoomLabel.layer.removeAllAnimations()
+        zoomLabel.alpha = 1
+        UIView.animate(withDuration: 0.3, delay: 1.2, options: [.beginFromCurrentState], animations: { self.zoomLabel.alpha = 0 }, completion: nil)
         showControls()
     }
     @objc private func nextTap() { onNext?() }
@@ -374,9 +382,11 @@ final class PlayerView: UIView {
         let topY: CGFloat = isFullscreen ? max(safeAreaInsets.top, 16) : 4
         gearButton.frame = CGRect(x: b.width - 44 - pad, y: topY, width: 44, height: 44)
         ccButton.frame = CGRect(x: gearButton.frame.minX - (isFullscreen ? 56 : 44), y: topY, width: 44, height: 44)
+        // công tắc Tự phát (tự chuyển sang video tiếp theo) luôn ở cạnh nút phụ đề, như YouTube
+        let sw = autoSwitch.bounds.size
+        let ccLeft = ccButton.isHidden ? ccButton.frame.maxX : ccButton.frame.minX
+        autoSwitch.frame.origin = CGPoint(x: ccLeft - (isFullscreen ? 16 : 8) - sw.width, y: topY + (44 - sw.height) / 2)
         if isFullscreen {
-            let sw = autoSwitch.bounds.size
-            autoSwitch.frame.origin = CGPoint(x: ccButton.frame.minX - 16 - sw.width, y: topY + (44 - sw.height) / 2)
             downButton.frame = CGRect(x: pad, y: topY, width: 44, height: 44)
             let tx = downButton.frame.maxX + 12
             let tw = max(0, autoSwitch.frame.minX - tx - 16)
@@ -395,7 +405,7 @@ final class PlayerView: UIView {
             nextLabel.frame.origin = CGPoint(x: nextThumb.frame.minX - 12 - nextLabel.bounds.width, y: (rh - nextLabel.bounds.height) / 2)
             nextB.frame = CGRect(x: nextLabel.frame.minX, y: 0, width: nextThumb.frame.maxX - nextLabel.frame.minX, height: rh)
         } else {
-            titleLabel.frame = CGRect(x: pad + 8, y: topY, width: max(0, ccButton.frame.minX - pad - 16), height: 44)
+            titleLabel.frame = CGRect(x: pad + 8, y: topY, width: max(0, autoSwitch.frame.minX - pad - 16), height: 44)
         }
         for (l, cx) in [(rippleLeft, b.width / 6), (rippleRight, b.width * 5 / 6), (zoomLabel, b.midX)] {
             let s = l.sizeThatFits(CGSize(width: 300, height: 60))
