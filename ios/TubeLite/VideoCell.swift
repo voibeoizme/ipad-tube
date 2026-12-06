@@ -70,13 +70,13 @@ final class VideoCell: UICollectionViewCell {
         moreButton.tintColor = Theme.text
         thumb.contentMode = .scaleAspectFill
         if v.isChannel {
-            thumb.setRemote(Core.shared.imageURL(v.avatar))
+            thumb.setRemote(Core.shared.imageURL(v.avatar), maxPixel: 640)
         } else if v.isPlaylist {
-            thumb.setRemote(Core.shared.imageURL(v.thumb), fallback: nil)
+            thumb.setRemote(Core.shared.imageURL(v.thumb), fallback: nil, maxPixel: 640)
         } else if let t = v.dearrowTime {
-            thumb.setRemote(Core.shared.local("/dthumb/\(v.id)?t=\(t)"), fallback: Core.shared.thumbURL(v.id))
+            thumb.setRemote(Core.shared.local("/dthumb/\(v.id)?t=\(t)"), fallback: Core.shared.thumbURL(v.id), maxPixel: 640)
         } else {
-            thumb.setRemote(Core.shared.thumbURL(v.id))
+            thumb.setRemote(Core.shared.thumbURL(v.id), maxPixel: 640)
         }
         // ảnh đại diện kênh: có thì tải, không thì vòng tròn màu với chữ cái đầu
         showAvatar = !v.isChannel
@@ -92,11 +92,13 @@ final class VideoCell: UICollectionViewCell {
             self.avatar.backgroundColor = .clear
         }
         if showAvatar, !v.isChannel, let a = v.avatar, !a.isEmpty {
-            avatar.setRemote(Core.shared.imageURL(a), done: loaded)
+            avatar.setRemote(Core.shared.imageURL(a), maxPixel: 96, done: loaded)
         } else if showAvatar, let c = v.channelId, !c.isEmpty,
                   let enc = c.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "@_-."))) {
             // chưa có ảnh: hỏi theo mã kênh
-            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"), done: loaded)
+            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"), maxPixel: 96, done: loaded)
+        } else {
+            avatar.cancelRemote()
         }
         avatar.isHidden = !showAvatar
         titleLabel.text = v.title
@@ -133,6 +135,8 @@ final class VideoCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        thumb.cancelRemote()
+        avatar.cancelRemote()
         avatar.image = nil
         onMore = nil
     }

@@ -123,7 +123,8 @@ final class StreamLoader {
         onStatus?("Đang mở video…")
         let item = AVPlayerItem(url: url)
         // bộ đệm vừa phải: iPad Air 1 chỉ có 1 GB RAM
-        item.preferredForwardBufferDuration = 30
+        item.preferredForwardBufferDuration = 20
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
         // giới hạn tốc độ bit theo chất lượng đã chọn để AVPlayer không tự nhảy lên bản nặng hơn
         if let q = args["q"] as? Int, q > 0 {
             item.preferredPeakBitRate = Double(q <= 360 ? 1_200_000 : q <= 480 ? 2_500_000 : q <= 720 ? 6_500_000 : 10_000_000)

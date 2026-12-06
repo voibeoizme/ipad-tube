@@ -153,6 +153,29 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
             }
             Ok(Value::Null)
         }
+        "clear_cache" => {
+            let keep = arg_str(a, "keep");
+            {
+                let mut p = core.players.lock().await;
+                if keep.is_empty() {
+                    p.clear();
+                } else {
+                    p.retain(|k, _| k == keep);
+                }
+            }
+            {
+                let mut d = core.dash_index.lock().await;
+                if keep.is_empty() {
+                    d.clear();
+                } else {
+                    let prefix = format!("{keep}/");
+                    d.retain(|k, _| k.starts_with(&prefix));
+                }
+            }
+            core.playlists.lock().unwrap().clear();
+            core.player_locks.lock().unwrap().retain(|k, v| k == keep || Arc::strong_count(v) > 1);
+            Ok(Value::Null)
+        }
         "info" => Ok(json!({
             "core": env!("CARGO_PKG_VERSION"),
             "port": core.port,

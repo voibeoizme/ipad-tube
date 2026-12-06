@@ -26,6 +26,10 @@ final class RootController: UIViewController, UIGestureRecognizerDelegate {
         return tabs.selectedViewController as? UINavigationController
     }
 
+    var currentVideoId: String? {
+        return watch?.currentVideoId
+    }
+
     init(selectedTab: Int) {
         super.init(nibName: nil, bundle: nil)
         RootController.shared = self

@@ -1,23 +1,33 @@
 import UIKit
+import ImageIO
 
 /// Tải ảnh (qua proxy nội bộ) và giữ trong bộ nhớ.
 /// - Ảnh kênh (/cavatar) đi đường riêng: lần đầu phải hỏi YouTube nên chậm,
 ///   không được chiếm chỗ của ảnh thu nhỏ.
-/// - Cùng một ảnh đang tải thì gộp lại; lỗi thì thử lại một lần.
-/// - Giải mã ảnh ở luồng nền để cuộn không bị giật trên iPad cũ.
+/// - Giải mã & hạ kích thước trực tiếp bằng ImageIO theo cỡ hiển thị (640 / 96px)
+///   để nhẹ RAM và cuộn mượt trên iPad Air 1 (1 GB RAM).
+/// - Hỗ trợ huỷ tải khi ô cuộn khỏi màn hình + prefetch khi cuộn.
 final class ImageLoader {
     static let shared = ImageLoader()
-    private let cache = NSCache<NSURL, UIImage>()
+    private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
     private let avatarSession: URLSession
-    private var waiting: [URL: [(UIImage?) -> Void]] = [:]
+
+    private struct Pending {
+        var task: URLSessionDataTask?
+        var callbacks: [(id: UUID, cb: (UIImage?) -> Void)]
+        var cancelled = false
+    }
+
+    private var pending: [String: Pending] = [:]
+    private var tokens: [UUID: String] = [:]
     private let lock = NSLock()
     private let decodeQueue = DispatchQueue(label: "tube.decode", qos: .userInitiated, attributes: .concurrent)
     private let decodeGate = DispatchSemaphore(value: 2)
 
     init() {
-        cache.countLimit = 180
-        cache.totalCostLimit = 28 << 20
+        cache.countLimit = 160
+        cache.totalCostLimit = 20 << 20
         let urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 150 << 20, diskPath: "thumbs")
         func make(_ conns: Int) -> URLSession {
             let cfg = URLSessionConfiguration.default
@@ -33,100 +43,171 @@ final class ImageLoader {
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
-    func load(_ url: URL?, done: @escaping (UIImage?) -> Void) {
-        guard let url = url else { done(nil); return }
-        if let img = cache.object(forKey: url as NSURL) { done(img); return }
+    @discardableResult
+    func load(_ url: URL?, maxPixel: Int = 640, done: @escaping (UIImage?) -> Void) -> UUID? {
+        guard let url = url else { done(nil); return nil }
+        let key = "\(url.absoluteString)#\(maxPixel)"
+        if let img = cache.object(forKey: key as NSString) { done(img); return nil }
+        let tok = UUID()
         lock.lock()
-        if waiting[url] != nil {
-            waiting[url]!.append(done)
+        tokens[tok] = key
+        if var p = pending[key] {
+            p.callbacks.append((tok, done))
+            pending[key] = p
+            lock.unlock()
+            return tok
+        }
+        pending[key] = Pending(task: nil, callbacks: [(tok, done)], cancelled: false)
+        lock.unlock()
+        fetch(url, key: key, maxPixel: maxPixel, attempt: 0)
+        return tok
+    }
+
+    func cancel(_ token: UUID?) {
+        guard let token = token else { return }
+        lock.lock()
+        guard let key = tokens.removeValue(forKey: token), var p = pending[key] else {
             lock.unlock()
             return
         }
-        waiting[url] = [done]
-        lock.unlock()
-        fetch(url, attempt: 0)
+        p.callbacks.removeAll { $0.id == token }
+        if p.callbacks.isEmpty {
+            p.cancelled = true
+            let t = p.task
+            pending.removeValue(forKey: key)
+            lock.unlock()
+            t?.cancel()
+        } else {
+            pending[key] = p
+            lock.unlock()
+        }
     }
 
-    private func fetch(_ url: URL, attempt: Int) {
+    private func fetch(_ url: URL, key: String, maxPixel: Int, attempt: Int) {
+        lock.lock()
+        let active = pending[key] != nil && pending[key]?.cancelled != true
+        lock.unlock()
+        guard active else { return }
+
         let s = url.path.hasPrefix("/cavatar") ? avatarSession : session
-        s.dataTask(with: url) { [weak self] data, resp, _ in
+        let task = s.dataTask(with: url) { [weak self] data, resp, err in
             guard let self = self else { return }
+            if (err as NSError?)?.code == NSURLErrorCancelled { return }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard let data = data, status == 200 || status == 0 && !data.isEmpty else {
-                // 404 là thật sự không có ảnh; lỗi khác thì thử lại (sau 1, 3, 8 giây)
+            guard let data = data, status == 200 || (status == 0 && !data.isEmpty) else {
+                // 404 là thật sự không có ảnh; lỗi khác thì thử lại (sau 1, 3, 8 giây) nếu vẫn còn người đợi
                 let delays: [Double] = [1, 3, 8]
                 if attempt < delays.count && status != 404 {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + delays[attempt]) { self.fetch(url, attempt: attempt + 1) }
+                    self.lock.lock()
+                    let stillWanted = self.pending[key] != nil
+                    self.lock.unlock()
+                    if stillWanted {
+                        DispatchQueue.global().asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
+                            self?.fetch(url, key: key, maxPixel: maxPixel, attempt: attempt + 1)
+                        }
+                    }
                 } else {
-                    self.finish(url, nil)
+                    self.finish(key, nil)
                 }
                 return
             }
             self.decodeQueue.async {
+                self.lock.lock()
+                let stillWanted = self.pending[key] != nil
+                self.lock.unlock()
+                guard stillWanted else { return }
+
                 self.decodeGate.wait()
-                let img = ImageLoader.decode(data)
+                let img = ImageLoader.decode(data, maxPixel: maxPixel)
                 self.decodeGate.signal()
                 if let img = img {
-                    let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
-                    self.cache.setObject(img, forKey: url as NSURL, cost: cost)
+                    let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? Int(img.size.width * img.size.height * 4)
+                    self.cache.setObject(img, forKey: key as NSString, cost: cost)
                 }
-                self.finish(url, img)
+                self.finish(key, img)
             }
-        }.resume()
+        }
+
+        lock.lock()
+        if var p = pending[key], !p.cancelled {
+            p.task = task
+            pending[key] = p
+            lock.unlock()
+            task.resume()
+        } else {
+            lock.unlock()
+            task.cancel()
+        }
     }
 
     @objc private func clearMemory() {
         cache.removeAllObjects()
     }
 
-    private func finish(_ url: URL, _ img: UIImage?) {
+    private func finish(_ key: String, _ img: UIImage?) {
         lock.lock()
-        let list = waiting.removeValue(forKey: url) ?? []
+        let p = pending.removeValue(forKey: key)
+        if let list = p?.callbacks {
+            for item in list { tokens.removeValue(forKey: item.id) }
+        }
         lock.unlock()
-        DispatchQueue.main.async { list.forEach { $0(img) } }
+        guard let list = p?.callbacks, !list.isEmpty else { return }
+        DispatchQueue.main.async { list.forEach { $0.cb(img) } }
     }
 
-    /// Giải mã sẵn (và thu nhỏ ảnh quá lớn) để lúc hiện lên không phải giải mã trên luồng chính.
-    private static func decode(_ data: Data) -> UIImage? {
-        guard let src = UIImage(data: data)?.cgImage else { return nil }
-        let maxSide: CGFloat = 1280
-        var w = CGFloat(src.width), h = CGFloat(src.height)
-        if max(w, h) > maxSide {
-            let k = maxSide / max(w, h)
-            w = (w * k).rounded()
-            h = (h * k).rounded()
+    /// Giải mã và hạ cỡ trực tiếp bằng ImageIO (không giữ ảnh gốc lớn trong RAM).
+    private static func decode(_ data: Data, maxPixel: Int) -> UIImage? {
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts as CFDictionary) else {
+            return UIImage(data: data)
         }
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: nil, width: Int(w), height: Int(h), bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return UIImage(cgImage: src) }
-        ctx.interpolationQuality = .medium
-        ctx.draw(src, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let out = ctx.makeImage() else { return UIImage(cgImage: src) }
-        return UIImage(cgImage: out)
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+            return UIImage(cgImage: cg)
+        }
+        return UIImage(data: data)
     }
 }
 
 extension UIImageView {
     private static var key = 0
+    private static var tokenKey = 0
     private var wanted: URL? {
         get { return objc_getAssociatedObject(self, &UIImageView.key) as? URL }
         set { objc_setAssociatedObject(self, &UIImageView.key, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
+    private var loadToken: UUID? {
+        get { return objc_getAssociatedObject(self, &UIImageView.tokenKey) as? UUID }
+        set { objc_setAssociatedObject(self, &UIImageView.tokenKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    func cancelRemote() {
+        ImageLoader.shared.cancel(loadToken)
+        loadToken = nil
+        wanted = nil
+    }
 
     /// Tải ảnh; nếu lỗi thì thử `fallback`.
-    func setRemote(_ url: URL?, fallback: URL? = nil, done: ((Bool) -> Void)? = nil) {
+    func setRemote(_ url: URL?, fallback: URL? = nil, maxPixel: Int = 640, done: ((Bool) -> Void)? = nil) {
         // đang hiện đúng ảnh này rồi (ví dụ cập nhật lại ô): không xoá rồi vẽ lại
         if url != nil, wanted == url, image != nil {
             done?(true)
             return
         }
+        ImageLoader.shared.cancel(loadToken)
+        loadToken = nil
         wanted = url
         image = nil
-        ImageLoader.shared.load(url) { [weak self] img in
+        loadToken = ImageLoader.shared.load(url, maxPixel: maxPixel) { [weak self] img in
             guard let self = self, self.wanted == url else { return }
+            self.loadToken = nil
             if img == nil, let f = fallback {
-                self.setRemote(f, done: done)
+                self.setRemote(f, maxPixel: maxPixel, done: done)
                 return
             }
             self.image = img

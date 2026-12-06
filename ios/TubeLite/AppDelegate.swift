@@ -41,11 +41,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
+        Library.shared.flush()
         NotificationCenter.default.post(name: .appBackground, object: nil)
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {
         NotificationCenter.default.post(name: .appForeground, object: nil)
+    }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        URLCache.shared.removeAllCachedResponses()
+        Core.shared.call("clear_cache", ["keep": RootController.shared?.currentVideoId ?? ""]) { _ in }
     }
 }
 

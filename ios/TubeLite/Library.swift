@@ -75,6 +75,10 @@ final class Library {
     }
 
     private var d = Store()
+    private var historyIndex: [String: HistoryEntry] = [:]
+    private var blockedChannelIds = Set<String>()
+    private let saveQueue = DispatchQueue(label: "tube.library.save", qos: .utility)
+    private var pendingSave: DispatchWorkItem?
     private let file: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("library.json")
 
@@ -82,18 +86,51 @@ final class Library {
         if let data = try? Data(contentsOf: file), let v = try? JSONDecoder().decode(Store.self, from: data) {
             d = v
         }
+        rebuildIndexes()
     }
 
-    private func save(notify: Bool = true) {
-        let snapshot = d
-        DispatchQueue.global(qos: .utility).async { [file] in
+    private func rebuildIndexes() {
+        var h: [String: HistoryEntry] = [:]
+        h.reserveCapacity(d.history.count)
+        for e in d.history where h[e.video.id] == nil {
+            h[e.video.id] = e
+        }
+        historyIndex = h
+        blockedChannelIds = Set(d.blockedChannels.map { $0.id })
+    }
+
+    private func writeSnapshot(_ snapshot: Store) {
+        saveQueue.async { [file] in
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? data.write(to: file, options: .atomic)
             }
         }
+    }
+
+    private func save(notify: Bool = true, immediate: Bool = true) {
+        pendingSave?.cancel()
+        pendingSave = nil
+        if immediate {
+            writeSnapshot(d)
+        } else {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.pendingSave = nil
+                self.writeSnapshot(self.d)
+            }
+            pendingSave = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
+        }
         if notify {
             NotificationCenter.default.post(name: .libraryChanged, object: nil)
         }
+    }
+
+    func flush() {
+        guard pendingSave != nil else { return }
+        pendingSave?.cancel()
+        pendingSave = nil
+        writeSnapshot(d)
     }
 
     // MARK: Cài đặt
@@ -207,18 +244,20 @@ final class Library {
 
     func isBlocked(channelId: String?) -> Bool {
         guard let id = channelId, !id.isEmpty else { return false }
-        return d.blockedChannels.contains { $0.id == id }
+        return blockedChannelIds.contains(id)
     }
 
     func block(_ c: Channel) {
         guard !d.blockedChannels.contains(c) else { return }
         d.blockedChannels.append(c)
+        blockedChannelIds.insert(c.id)
         save()
     }
 
     func unblock(at i: Int) {
         guard i < d.blockedChannels.count else { return }
         d.blockedChannels.remove(at: i)
+        blockedChannelIds = Set(d.blockedChannels.map { $0.id })
         save()
     }
 
@@ -239,10 +278,10 @@ final class Library {
     var history: [HistoryEntry] { return d.history }
 
     func position(of id: String) -> HistoryEntry? {
-        return d.history.first { $0.video.id == id }
+        return historyIndex[id]
     }
 
-    /// Ghi vị trí đang xem. Không báo thay đổi (gọi liên tục khi đang phát).
+    /// Ghi vị trí đang xem. Không báo thay đổi (gọi liên tục khi đang phát) và gộp ghi đĩa 2 giây.
     func record(_ v: Video, position: Double, duration: Double) {
         guard !d.pauseHistory, !Account.shared.incognito, v.isVideo else { return }
         var e = HistoryEntry(video: v, position: position, duration: duration, watchedAt: Date().timeIntervalSince1970)
@@ -251,17 +290,23 @@ final class Library {
             d.history.remove(at: i)
         }
         d.history.insert(e, at: 0)
-        if d.history.count > 500 { d.history.removeLast(d.history.count - 500) }
-        save(notify: false)
+        historyIndex[v.id] = e
+        if d.history.count > 500 {
+            d.history.removeLast(d.history.count - 500)
+            rebuildIndexes()
+        }
+        save(notify: false, immediate: false)
     }
 
     func removeHistory(_ id: String) {
         d.history.removeAll { $0.video.id == id }
+        historyIndex.removeValue(forKey: id)
         save()
     }
 
     func clearHistory() {
         d.history = []
+        historyIndex.removeAll()
         save()
     }
 

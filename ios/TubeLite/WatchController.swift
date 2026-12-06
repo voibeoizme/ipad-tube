@@ -120,6 +120,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private var fastObs: Any?
     private var lastSave: Double = 0
     private var descExpanded = false
+    private var renderedDesc: String?
+    private var renderedQueueSig = ""
+    private var renderedRelatedIds: [String] = []
+    private var prefetchedNextId: String?
+
+    var currentVideoId: String { return video.id }
 
     init(video: Video, start: Double?, queue: [Video] = []) {
         self.video = video
@@ -523,7 +529,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             self.resumedAfterLongPause = nil
             return true
         }
-        timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
+        timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1), queue: .main) { [weak self] _ in
             self?.saveProgress(force: false)
             self?.reportProgress(stop: false)
         }
@@ -538,6 +544,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                 if p.rate > 0 { self.claimPlayback() }
                 if p.rate == 0 {
                     if self.pausedSince == nil { self.pausedSince = Date() }
+                    self.saveProgress(force: false)
                 } else {
                     if let since = self.pausedSince, Date().timeIntervalSince(since) >= 600 {
                         self.resumedAfterLongPause = Date()
@@ -751,6 +758,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         pausedSince = nil
         resumedAfterLongPause = nil
         holdSavedSpeed = nil
+        renderedDesc = nil
+        renderedQueueSig = ""
+        renderedRelatedIds = []
+        prefetchedNextId = nil
         playerView.upNext.stop()
         playerView.endScreen.suppressed = false
         playerView.endScreen.set([])
@@ -768,18 +779,22 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             resumeAt = 0
         }
         speed = Library.shared.speed(forChannel: v.channelId) ?? speed
-        poster.setRemote(Core.shared.thumbURL(v.id, hq: true))
+        poster.setRemote(Core.shared.thumbURL(v.id, hq: true), maxPixel: 1280)
         renderInfo()
         updateButtons()
         updateMiniBar()
         updateNowPlaying(force: true)
         scroll.setContentOffset(.zero, animated: false)
         sideScroll.setContentOffset(.zero, animated: false)
-        loadDetails()
-        loadSponsor()
-        loadVotes()
-        loadExtras()
         startPlayback()
+        loadDetails()
+        let id = v.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self = self, self.video.id == id else { return }
+            self.loadExtras()
+            self.loadSponsor()
+            self.loadVotes()
+        }
     }
 
     // MARK: Thẻ cuối video, Video tiếp theo, âm lượng (theo Stream Tube 1.0.5 / Android 1.2.0)
@@ -942,12 +957,25 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         var ch = video.channel ?? ""
         if let s = (details["subscribers"] as? NSNumber)?.doubleValue { ch += "\n" + Fmt.subscribers(s) }
         channelButton.setTitle(ch, for: .normal)
-        avatarView.setRemote(Core.shared.imageURL(video.avatar))
+        avatarView.setRemote(Core.shared.imageURL(video.avatar), maxPixel: 96)
         let desc = (details["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        descView.attributedText = linkify(desc.isEmpty ? "Không có mô tả." : desc, font: UIFont.systemFont(ofSize: 14),
-                                          color: Theme.text, link: Theme.accent)
+        let descText = desc.isEmpty ? "Không có mô tả." : desc
+        if renderedDesc != descText {
+            renderedDesc = descText
+            descView.attributedText = linkify(descText, font: UIFont.systemFont(ofSize: 14),
+                                              color: Theme.text, link: Theme.accent)
+        }
         descBox.isHidden = details.isEmpty
 
+        renderQueue()
+        renderRelated()
+        view.setNeedsLayout()
+    }
+
+    private func renderQueue() {
+        let sig = "\(queueIndex):\(loop):" + queue.dropFirst(queueIndex + 1).prefix(10).map { $0.id }.joined(separator: ",")
+        guard sig != renderedQueueSig else { return }
+        renderedQueueSig = sig
         queueStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if queue.count > 1 {
             queueTitle.text = "Hàng chờ · \(queueIndex + 1)/\(queue.count)" + (loop ? " · 🔁" : "")
@@ -960,7 +988,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         }
         queueTitle.isHidden = queue.count <= 1
         queueStack.isHidden = queue.count <= 1
+    }
 
+    private func renderRelated() {
+        let ids = related.prefix(30).map { $0.id }
+        guard ids != renderedRelatedIds else { return }
+        renderedRelatedIds = ids
         relatedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for v in related.prefix(30) {
             let row = RelatedRow(video: v)
@@ -968,7 +1001,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             relatedStack.addArrangedSubview(row)
         }
         relatedTitle.isHidden = related.isEmpty
-        view.setNeedsLayout()
     }
 
     private func updateButtons() {
@@ -1621,6 +1653,18 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             skipButton.isHidden = true
             askSegment = nil
         }
+        if !video.live && player.rate > 0 && segBar.duration > 30 {
+            let rem = segBar.duration - t
+            if rem > 8 && rem < 25 {
+                let nextV: Video? = (queueIndex + 1 < queue.count)
+                    ? queue[queueIndex + 1]
+                    : (Library.shared.autoplay ? (related.first(where: { Library.shared.position(of: $0.id) == nil }) ?? related.first) : nil)
+                if let nv = nextV, nv.isVideo, prefetchedNextId != nv.id, Downloads.shared.entry(nv.id) == nil {
+                    prefetchedNextId = nv.id
+                    Core.shared.call("play", ["id": nv.id, "q": quality, "mode": Library.shared.mode, "audio": audioOnly, "incognito": Account.shared.incognito]) { _ in }
+                }
+            }
+        }
     }
 
     @objc private func skipTapped() {
@@ -1735,11 +1779,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         let t = player.currentTime().seconds
         guard t.isFinite, t > 1 else { return }
         let now = Date().timeIntervalSince1970
-        if !force && now - lastSave < 5 { return }
+        if !force && now - lastSave < 15 { return }
         lastSave = now
         var d = item.duration.seconds
         if !d.isFinite { d = video.duration ?? 0 }
         Library.shared.record(video, position: t, duration: d)
+        if force { Library.shared.flush() }
     }
 
     @objc private func goBackground() {
@@ -1817,9 +1862,9 @@ final class RelatedRow: UIControl {
         thumb.layer.cornerRadius = 6
         thumb.backgroundColor = Theme.card
         if let t = video.dearrowTime {
-            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id))
+            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id), maxPixel: 360)
         } else {
-            thumb.setRemote(Core.shared.thumbURL(video.id))
+            thumb.setRemote(Core.shared.thumbURL(video.id), maxPixel: 360)
         }
         title.text = video.title
         title.numberOfLines = 2

@@ -2,7 +2,7 @@ import UIKit
 
 /// Lưới video dùng chung cho Trang chủ, Tìm kiếm, Kênh, Playlist, Thư viện.
 /// Lớp con ghi đè `reload()`; trang tiếp theo tự tải qua `more` khi có `pager`.
-class VideoGridController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+class VideoGridController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching {
     let layout = UICollectionViewFlowLayout()
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
     let refresh = UIRefreshControl()
@@ -12,6 +12,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     var items: [Video] = []
     var pager: Int?
     var loadingMore = false
+    private var prefetchTokens: [IndexPath: [UUID]] = [:]
     var allowsRefresh = true
     /// Áp dụng bộ lọc nội dung (ẩn Shorts, kênh bị chặn…)
     var applyFilters = true
@@ -35,6 +36,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
         collection.alwaysBounceVertical = true
         collection.dataSource = self
         collection.delegate = self
+        collection.prefetchDataSource = self
         collection.register(VideoCell.self, forCellWithReuseIdentifier: VideoCell.reuse)
         collection.indicatorStyle = Theme.dark ? .white : .black
         view.addSubview(collection)
@@ -98,6 +100,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     }
 
     func show(_ newItems: [Video], pager: Int?, empty: String = "Không có video nào") {
+        cancelAllPrefetches()
         spinner.stopAnimating()
         refresh.endRefreshing()
         items = Branding.shared.apply(prepare(newItems))
@@ -181,6 +184,47 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     }
 
     // MARK: Collection
+
+    deinit { cancelAllPrefetches() }
+
+    private func cancelAllPrefetches() {
+        for toks in prefetchTokens.values {
+            for t in toks { ImageLoader.shared.cancel(t) }
+        }
+        prefetchTokens.removeAll()
+    }
+
+    func collectionView(_ cv: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        for ip in indexPaths where ip.item < items.count {
+            guard prefetchTokens[ip] == nil else { continue }
+            let v = items[ip.item]
+            let thumbURL: URL?
+            if v.isChannel {
+                thumbURL = Core.shared.imageURL(v.avatar)
+            } else if v.isPlaylist {
+                thumbURL = Core.shared.imageURL(v.thumb)
+            } else if let t = v.dearrowTime {
+                thumbURL = Core.shared.local("/dthumb/\(v.id)?t=\(t)")
+            } else {
+                thumbURL = Core.shared.thumbURL(v.id)
+            }
+            var toks: [UUID] = []
+            if let t = ImageLoader.shared.load(thumbURL, maxPixel: 640, done: { _ in }) { toks.append(t) }
+            if !v.isChannel, let a = v.avatar, !a.isEmpty,
+               let t = ImageLoader.shared.load(Core.shared.imageURL(a), maxPixel: 96, done: { _ in }) {
+                toks.append(t)
+            }
+            if !toks.isEmpty { prefetchTokens[ip] = toks }
+        }
+    }
+
+    func collectionView(_ cv: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        for ip in indexPaths {
+            if let toks = prefetchTokens.removeValue(forKey: ip) {
+                for t in toks { ImageLoader.shared.cancel(t) }
+            }
+        }
+    }
 
     func collectionView(_ cv: UICollectionView, numberOfItemsInSection section: Int) -> Int { return items.count }
 
