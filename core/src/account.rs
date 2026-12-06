@@ -91,7 +91,7 @@ async fn tv_call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> 
     }
     let token = core.rp.user_auth_access_token().await.map_err(|e| anyhow!("Phiên đăng nhập hết hạn, hãy đăng nhập lại ({e})"))?;
     body["context"] = json!({ "client": { "clientName": "TVHTML5", "clientVersion": TV_VERSION, "hl": "vi", "gl": "VN" } });
-    let resp = core
+    let rb = core
         .http
         .post(format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"))
         .header("User-Agent", TV_UA)
@@ -100,9 +100,8 @@ async fn tv_call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> 
         .header("X-YouTube-Client-Version", TV_VERSION)
         .header("Origin", "https://www.youtube.com")
         .timeout(std::time::Duration::from_secs(25))
-        .json(&body)
-        .send()
-        .await?;
+        .json(&body);
+    let resp = crate::send_retry(rb).await?;
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {

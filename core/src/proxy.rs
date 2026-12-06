@@ -122,7 +122,8 @@ fn pass(resp: reqwest::Response, ctype: Option<&str>, cache: &str) -> Response {
     if let Some(ct) = ct {
         b = b.header(header::CONTENT_TYPE, ct);
     }
-    b = b.header(header::CACHE_CONTROL, cache);
+    // lỗi (404, 429, 5xx…) không được lưu lại, nếu không ô ảnh trống cả ngày
+    b = b.header(header::CACHE_CONTROL, if status.is_success() || status == StatusCode::PARTIAL_CONTENT { cache } else { "no-store" });
     b.body(Body::from_stream(resp.bytes_stream())).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
@@ -457,18 +458,21 @@ struct UQ {
     u: String,
 }
 
-/// Ảnh: tối đa 10 giây mỗi lần, thử lại một lần nếu lỗi mạng hoặc lỗi 5xx.
+/// Ảnh: thử lại khi lỗi mạng / kết nối cũ / 5xx (xem `send_retry`).
 async fn fetch_img(core: &Core, url: &str) -> Result<reqwest::Response> {
-    let mut last = None;
-    for _ in 0..2 {
-        match tokio::time::timeout(std::time::Duration::from_secs(10), core.http.get(url).send()).await {
-            Ok(Ok(r)) if !r.status().is_server_error() => return Ok(r),
-            Ok(Ok(r)) => last = Some(anyhow::anyhow!("ảnh: {}", r.status())),
-            Ok(std::result::Result::Err(e)) => last = Some(e.into()),
-            std::result::Result::Err(_) => last = Some(anyhow::anyhow!("ảnh: quá thời gian")),
+    let r = crate::send_retry(core.http.get(url).timeout(std::time::Duration::from_secs(12))).await;
+    match r {
+        Ok(r) => {
+            if !r.status().is_success() {
+                crate::tlog!("[ảnh] {} {}", r.status().as_u16(), url.split('?').next().unwrap_or(""));
+            }
+            Ok(r)
+        }
+        std::result::Result::Err(e) => {
+            crate::tlog!("[ảnh] lỗi {}: {e}", url.split('?').next().unwrap_or(""));
+            std::result::Result::Err(e.into())
         }
     }
-    std::result::Result::Err(last.unwrap())
 }
 
 async fn img(State(core): S, Query(q): Query<UQ>) -> R {

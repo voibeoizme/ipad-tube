@@ -519,11 +519,28 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         startPlayback()
     }
 
-    private func loadDetails() {
+    private func loadDetails(attempt: Int = 0) {
         let id = video.id
         Core.shared.call("video", ["id": id]) { [weak self] r in
             guard let self = self, self.video.id == id else { return }
-            guard case .success(let v) = r, let d = v as? [String: Any] else { return }
+            guard case .success(let v) = r, let d = v as? [String: Any] else {
+                // trước đây lỗi là bỏ luôn: trang xem thiếu đề xuất / kênh mãi mãi
+                if case .failure(let e) = r { Core.shared.log("[trang xem] \(id): \(e.message)") }
+                if attempt < 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + [2.0, 5.0, 10.0][attempt]) { [weak self] in
+                        guard let self = self, self.video.id == id else { return }
+                        self.loadDetails(attempt: attempt + 1)
+                    }
+                }
+                return
+            }
+            // thiếu đề xuất (trang xem chưa đọc được): hỏi lại một lần sau ít giây
+            if attempt < 3, (d["related"] as? [Any])?.isEmpty ?? true {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    guard let self = self, self.video.id == id, self.related.isEmpty else { return }
+                    self.loadDetails(attempt: 3)
+                }
+            }
             self.details = d
             self.comments.reset(count: (d["commentCount"] as? NSNumber)?.doubleValue,
                                 top: d["topComments"] as? Int, latest: d["latestComments"] as? Int)

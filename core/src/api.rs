@@ -595,7 +595,16 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
     if id.len() != 11 {
         bail!("Mã video không hợp lệ");
     }
-    match core.rp.query().video_details(id).await {
+    // Thư viện và trang xem chạy song song: nhanh hơn, và một bên hỏng thì bên kia bù.
+    let web = async {
+        match tokio::time::timeout(std::time::Duration::from_secs(15), crate::web::watch(core, id)).await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow!("trang xem quá thời gian")),
+        }
+    };
+    let q = core.rp.query();
+    let (details, web) = tokio::join!(q.video_details(id), web);
+    match details {
         Ok(d) => {
             let mut o = json!({
                 "id": d.id,
@@ -614,11 +623,9 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
             for (k, v) in cj.as_object().unwrap() {
                 o[k] = v.clone();
             }
-            // đủ kênh / lượt xem / thời gian cho video đề xuất
-            match tokio::time::timeout(std::time::Duration::from_secs(8), crate::web::related(core, id)).await {
-                Ok(Ok(list)) if !list.is_empty() => o["related"] = json!(list),
-                Ok(Err(e)) => crate::tlog!("[đề xuất] không đọc được trang xem: {e:#}"),
-                _ => {}
+            match web {
+                Ok(w) => merge_watch(&mut o, w),
+                Err(e) => crate::tlog!("[trang xem] {e:#}"),
             }
             o["relatedPager"] = json!(store_pager(core, Pager::Videos(d.recommended)));
             o["topComments"] = json!(store_pager(core, Pager::Comments(d.top_comments)));
@@ -626,10 +633,11 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
             Ok(o)
         }
         Err(e) => {
-            // Dự phòng: lấy thông tin cơ bản từ player.
+            crate::tlog!("[video] thư viện không đọc được {id}: {e}");
+            // Dự phòng: lấy thông tin cơ bản từ player, phần còn lại từ trang xem.
             let p = player(core, id, false).await.map_err(|_| anyhow!(e))?;
             let d = &p.details;
-            Ok(json!({
+            let mut o = json!({
                 "id": d.id,
                 "title": d.name,
                 "description": d.description,
@@ -639,7 +647,32 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
                 "channelId": d.channel_id,
                 "live": d.is_live,
                 "related": [],
-            }))
+            });
+            match web {
+                Ok(w) => merge_watch(&mut o, w),
+                Err(e) => crate::tlog!("[trang xem] {e:#}"),
+            }
+            Ok(o)
+        }
+    }
+}
+
+/// Bù phần thiếu bằng dữ liệu trang xem: đề xuất có đủ kênh / lượt xem / thời gian,
+/// ảnh và số người đăng ký của kênh (thư viện hay đọc sai hoặc bỏ trống).
+fn merge_watch(o: &mut Value, w: crate::web::Watch) {
+    if !w.related.is_empty() {
+        o["related"] = json!(w.related);
+    }
+    if let Some(m) = w.owner.as_object() {
+        for (k, v) in m {
+            let replace = match k.as_str() {
+                // số người đăng ký: trang xem đọc đúng hơn
+                "subscribers" => true,
+                _ => o[k].is_null() || o[k] == "",
+            };
+            if replace {
+                o[k] = v.clone();
+            }
         }
     }
 }

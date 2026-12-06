@@ -16,17 +16,20 @@ const WEB_VERSION: &str = "2.20251120.01.00";
 
 pub(crate) async fn call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> {
     body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "vi", "gl": "VN" } });
-    let r = core
+    let rb = core
         .http
         .post(format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"))
         .header("X-YouTube-Client-Name", "1")
         .header("X-YouTube-Client-Version", WEB_VERSION)
         .header("Origin", "https://www.youtube.com")
         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(20))
-        .json(&body)
-        .send()
-        .await?;
+        .timeout(std::time::Duration::from_secs(15))
+        .json(&body);
+    let r = crate::send_retry(rb).await?;
+    let status = r.status();
+    if !status.is_success() {
+        anyhow::bail!("YouTube (web/{endpoint}) trả về {status}");
+    }
     Ok(r.json().await?)
 }
 
@@ -169,12 +172,12 @@ pub async fn fix_owners(core: &Core, items: &mut [Value]) {
     });
     if !ids.is_empty() {
         let jobs = ids.into_iter().map(|id| async move {
-            let r: Value = core
+            let rb = core
                 .http
                 .get("https://www.youtube.com/oembed")
                 .query(&[("url", format!("https://www.youtube.com/watch?v={id}")), ("format", "json".into())])
-                .timeout(Duration::from_secs(4))
-                .send()
+                .timeout(Duration::from_secs(5));
+            let r: Value = crate::send_retry(rb)
                 .await
                 .ok()?
                 .json()
@@ -221,9 +224,51 @@ pub async fn fix_owners(core: &Core, items: &mut [Value]) {
 /// kênh, lượt xem, thời gian đăng, thời lượng (rustypipe bỏ mất kênh khi tên kênh
 /// không kèm link, và không đọc được kiểu lượt xem mới "12 N").
 pub async fn related(core: &Core, id: &str) -> Result<Vec<Value>> {
+    Ok(watch(core, id).await?.related)
+}
+
+/// Những gì trang xem (WEB `next`) cho biết: video đề xuất và kênh đăng video.
+pub struct Watch {
+    pub related: Vec<Value>,
+    /// {"channel","channelId","avatar","subscribers"} (trường nào thiếu thì bỏ)
+    pub owner: Value,
+}
+
+pub async fn watch(core: &Core, id: &str) -> Result<Watch> {
     let r = call(core, "next", json!({ "videoId": id })).await?;
+    let owner = parse_owner(&r);
+    if let (Some(c), Some(a)) = (owner["channelId"].as_str(), owner["avatar"].as_str()) {
+        with_cache(core, |s| s.avatars.insert(c.to_string(), a.to_string()));
+        mark_dirty(core);
+    }
+    Ok(Watch { related: parse_related(&r), owner })
+}
+
+fn parse_owner(r: &Value) -> Value {
+    let mut o = json!({});
+    let Some(v) = find(r, "videoOwnerRenderer") else { return o };
+    if let Some(t) = v.get("title") {
+        let name = crate::account::text(t);
+        if !name.is_empty() {
+            o["channel"] = json!(name);
+        }
+        if let Some(b) = t.pointer("/runs/0/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str) {
+            o["channelId"] = json!(b);
+        }
+    }
+    if let Some(a) = v.get("thumbnail").and_then(best_thumb) {
+        let a = if a.starts_with("//") { format!("https:{a}") } else { a };
+        o["avatar"] = json!(small_avatar(&a));
+    }
+    if let Some(n) = v.get("subscriberCountText").map(crate::account::text).as_deref().and_then(parse_vi_count) {
+        o["subscribers"] = json!(n);
+    }
+    o
+}
+
+fn parse_related(r: &Value) -> Vec<Value> {
     let mut list = Vec::new();
-    crate::account::find_all(&r, "lockupViewModel", &mut list);
+    crate::account::find_all(r, "lockupViewModel", &mut list);
     let mut out = Vec::new();
     for l in list {
         if l.get("contentType").and_then(Value::as_str) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
@@ -281,7 +326,7 @@ pub async fn related(core: &Core, id: &str) -> Result<Vec<Value>> {
             "viewsText": views, "dateText": date, "duration": duration, "live": live, "avatar": avatar,
         }));
     }
-    Ok(out)
+    out
 }
 
 /// "1:20:42" -> 4842
@@ -360,5 +405,19 @@ mod tests {
         assert_eq!(parse_vi_count("504 N người đăng ký"), Some(504_000));
         assert_eq!(parse_vi_count("1,23 Tr người đăng ký"), Some(1_230_000));
         assert_eq!(parse_vi_count("3.215 người đăng ký"), Some(3215));
+    }
+
+    #[test]
+    fn owner_from_watch_page() {
+        let r = serde_json::json!({"contents": {"x": [{"videoOwnerRenderer": {
+            "title": {"runs": [{"text": "스타뉴스 STARNEWS", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCabcdefghijklmnopqrstuv"}}}]},
+            "thumbnail": {"thumbnails": [{"url": "https://yt3.ggpht.com/a=s48-c-k", "width": 48}, {"url": "https://yt3.ggpht.com/a=s900-c-k", "width": 900}]},
+            "subscriberCountText": {"simpleText": "336 N người đăng ký"}
+        }}]}});
+        let o = super::parse_owner(&r);
+        assert_eq!(o["channel"], "스타뉴스 STARNEWS");
+        assert_eq!(o["channelId"], "UCabcdefghijklmnopqrstuv");
+        assert_eq!(o["subscribers"], 336_000);
+        assert_eq!(o["avatar"], "https://yt3.ggpht.com/a=s176-c-k");
     }
 }

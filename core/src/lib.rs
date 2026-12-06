@@ -126,7 +126,10 @@ pub fn init(storage_dir: &str) -> Result<u16> {
             // Hết thời gian khi không nhận thêm byte nào (không phải tổng thời gian):
             // kết nối bị treo thì thử lại thay vì để video đứng hình mãi.
             .read_timeout(std::time::Duration::from_secs(15))
-            .pool_idle_timeout(std::time::Duration::from_secs(50))
+            // Máy chủ Google đóng kết nối rảnh khá sớm; giữ lâu thì lần gọi sau rơi
+            // vào kết nối đã chết và hỏng ngay ("cái tải cái không").
+            .pool_idle_timeout(std::time::Duration::from_secs(12))
+            .pool_max_idle_per_host(6)
             .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -183,4 +186,26 @@ pub fn call(method: &str, args: &str) -> String {
         Ok(v) => serde_json::json!({ "ok": v }).to_string(),
         Err(e) => serde_json::json!({ "error": api::friendly_error(&e) }).to_string(),
     }
+}
+
+/// Gửi yêu cầu, thử lại tối đa 3 lần khi lỗi mạng, kết nối cũ đã đóng, 429 hoặc 5xx.
+/// Video đã có cơ chế thử lại riêng; các phần khác (ảnh, đề xuất, tài khoản) dùng hàm này.
+pub async fn send_retry(rb: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    let mut wait = 300u64;
+    for attempt in 0..3 {
+        let Some(req) = rb.try_clone() else { break };
+        match req.send().await {
+            Ok(r) if (r.status().is_server_error() || r.status().as_u16() == 429) && attempt < 2 => {
+                tlog!("[mạng] {} {}, thử lại", r.status().as_u16(), r.url().host_str().unwrap_or(""));
+            }
+            Ok(r) => return Ok(r),
+            Err(e) if attempt < 2 && (e.is_connect() || e.is_request() || e.is_timeout() || e.is_body()) => {
+                tlog!("[mạng] {}: {e}, thử lại", e.url().and_then(|u| u.host_str()).unwrap_or(""));
+            }
+            Err(e) => return Err(e),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        wait *= 3;
+    }
+    rb.send().await
 }

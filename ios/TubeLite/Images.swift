@@ -21,7 +21,7 @@ final class ImageLoader {
         func make(_ conns: Int) -> URLSession {
             let cfg = URLSessionConfiguration.default
             cfg.urlCache = urlCache
-            cfg.requestCachePolicy = .returnCacheDataElseLoad
+            cfg.requestCachePolicy = .useProtocolCachePolicy
             cfg.httpMaximumConnectionsPerHost = conns
             cfg.timeoutIntervalForRequest = 25
             return URLSession(configuration: cfg)
@@ -50,9 +50,10 @@ final class ImageLoader {
             guard let self = self else { return }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard let data = data, status == 200 || status == 0 && !data.isEmpty else {
-                // 404 là thật sự không có ảnh; lỗi khác thì thử lại một lần
-                if attempt == 0 && status != 404 {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) { self.fetch(url, attempt: 1) }
+                // 404 là thật sự không có ảnh; lỗi khác thì thử lại (sau 1, 3, 8 giây)
+                let delays: [Double] = [1, 3, 8]
+                if attempt < delays.count && status != 404 {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delays[attempt]) { self.fetch(url, attempt: attempt + 1) }
                 } else {
                     self.finish(url, nil)
                 }
