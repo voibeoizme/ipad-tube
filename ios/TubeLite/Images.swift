@@ -4,9 +4,9 @@ import ImageIO
 /// Tải ảnh (qua proxy nội bộ) và giữ trong bộ nhớ.
 /// - Ảnh kênh (/cavatar) đi đường riêng: lần đầu phải hỏi YouTube nên chậm,
 ///   không được chiếm chỗ của ảnh thu nhỏ.
-/// - Giải mã & hạ kích thước trực tiếp bằng ImageIO theo cỡ hiển thị (640 / 96px)
-///   để nhẹ RAM và cuộn mượt trên iPad Air 1 (1 GB RAM).
-/// - Hỗ trợ huỷ tải khi ô cuộn khỏi màn hình + prefetch khi cuộn.
+/// - Khóa cache dùng thẳng URL để lưới video, Video liên quan, Phân cảnh và Toàn màn hình
+///   dùng chung một bản ảnh trong RAM (tránh tải trùng).
+/// - Dùng thế hệ (`gen`) cho mỗi yêu cầu đang chờ để không bao giờ để lại mục treo khi huỷ/thử lại.
 final class ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSString, UIImage>()
@@ -14,52 +14,59 @@ final class ImageLoader {
     private let avatarSession: URLSession
 
     private struct Pending {
+        let gen: UInt64
         var task: URLSessionDataTask?
-        var callbacks: [(id: UUID, cb: (UIImage?) -> Void)]
-        var cancelled = false
+        var callbacks: [(id: UUID, priority: Float, cb: (UIImage?) -> Void)]
     }
 
     private var pending: [String: Pending] = [:]
     private var tokens: [UUID: String] = [:]
+    private var nextGen: UInt64 = 0
     private let lock = NSLock()
     private let decodeQueue = DispatchQueue(label: "tube.decode", qos: .userInitiated, attributes: .concurrent)
     private let decodeGate = DispatchSemaphore(value: 2)
 
     init() {
-        cache.countLimit = 160
-        cache.totalCostLimit = 20 << 20
+        cache.countLimit = 220
+        cache.totalCostLimit = 24 << 20
         let urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 150 << 20, diskPath: "thumbs")
-        func make(_ conns: Int) -> URLSession {
+        func make(_ conns: Int, reqTimeout: TimeInterval, resTimeout: TimeInterval) -> URLSession {
             let cfg = URLSessionConfiguration.default
             cfg.urlCache = urlCache
             cfg.requestCachePolicy = .useProtocolCachePolicy
             cfg.httpMaximumConnectionsPerHost = conns
-            cfg.timeoutIntervalForRequest = 25
+            cfg.timeoutIntervalForRequest = reqTimeout
+            cfg.timeoutIntervalForResource = resTimeout
             return URLSession(configuration: cfg)
         }
-        session = make(8)
-        avatarSession = make(4)
+        session = make(6, reqTimeout: 20, resTimeout: 45)
+        avatarSession = make(3, reqTimeout: 25, resTimeout: 50)
         NotificationCenter.default.addObserver(self, selector: #selector(clearMemory),
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
     @discardableResult
-    func load(_ url: URL?, maxPixel: Int = 640, done: @escaping (UIImage?) -> Void) -> UUID? {
+    func load(_ url: URL?, maxPixel: Int = 640, priority: Float = URLSessionTask.highPriority, done: @escaping (UIImage?) -> Void) -> UUID? {
         guard let url = url else { done(nil); return nil }
-        let key = "\(url.absoluteString)#\(maxPixel)"
+        let key = url.absoluteString
         if let img = cache.object(forKey: key as NSString) { done(img); return nil }
         let tok = UUID()
         lock.lock()
         tokens[tok] = key
         if var p = pending[key] {
-            p.callbacks.append((tok, done))
+            p.callbacks.append((tok, priority, done))
+            if let task = p.task, priority > task.priority {
+                task.priority = priority
+            }
             pending[key] = p
             lock.unlock()
             return tok
         }
-        pending[key] = Pending(task: nil, callbacks: [(tok, done)], cancelled: false)
+        nextGen &+= 1
+        let gen = nextGen
+        pending[key] = Pending(gen: gen, task: nil, callbacks: [(tok, priority, done)])
         lock.unlock()
-        fetch(url, key: key, maxPixel: maxPixel, attempt: 0)
+        fetch(url, key: key, maxPixel: maxPixel, priority: priority, gen: gen, attempt: 0)
         return tok
     }
 
@@ -72,50 +79,65 @@ final class ImageLoader {
         }
         p.callbacks.removeAll { $0.id == token }
         if p.callbacks.isEmpty {
-            p.cancelled = true
             let t = p.task
             pending.removeValue(forKey: key)
             lock.unlock()
             t?.cancel()
         } else {
+            p.task?.priority = p.callbacks.map { $0.priority }.max() ?? URLSessionTask.defaultPriority
             pending[key] = p
             lock.unlock()
         }
     }
 
-    private func fetch(_ url: URL, key: String, maxPixel: Int, attempt: Int) {
+    private func fetch(_ url: URL, key: String, maxPixel: Int, priority: Float, gen: UInt64, attempt: Int) {
         lock.lock()
-        let active = pending[key] != nil && pending[key]?.cancelled != true
+        let active = pending[key]?.gen == gen
+        let curPriority = pending[key]?.callbacks.map { $0.priority }.max() ?? priority
         lock.unlock()
         guard active else { return }
 
         let s = url.path.hasPrefix("/cavatar") ? avatarSession : session
         let task = s.dataTask(with: url) { [weak self] data, resp, err in
             guard let self = self else { return }
-            if (err as NSError?)?.code == NSURLErrorCancelled { return }
+            let delays: [Double] = [0.8, 2.0, 5.0]
+            if (err as NSError?)?.code == NSURLErrorCancelled {
+                self.lock.lock()
+                let stillActive = self.pending[key]?.gen == gen
+                self.lock.unlock()
+                if stillActive {
+                    if attempt < delays.count {
+                        DispatchQueue.global().asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
+                            self?.fetch(url, key: key, maxPixel: maxPixel, priority: curPriority, gen: gen, attempt: attempt + 1)
+                        }
+                    } else {
+                        self.finish(key, gen: gen, nil)
+                    }
+                }
+                return
+            }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard let data = data, status == 200 || (status == 0 && !data.isEmpty) else {
-                // 404 là thật sự không có ảnh; lỗi khác thì thử lại (sau 1, 3, 8 giây) nếu vẫn còn người đợi
-                let delays: [Double] = [1, 3, 8]
+                // 404 là thật sự không có ảnh; lỗi khác thì thử lại nếu vẫn còn người đợi
                 if attempt < delays.count && status != 404 {
                     self.lock.lock()
-                    let stillWanted = self.pending[key] != nil
+                    let stillActive = self.pending[key]?.gen == gen
                     self.lock.unlock()
-                    if stillWanted {
+                    if stillActive {
                         DispatchQueue.global().asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
-                            self?.fetch(url, key: key, maxPixel: maxPixel, attempt: attempt + 1)
+                            self?.fetch(url, key: key, maxPixel: maxPixel, priority: curPriority, gen: gen, attempt: attempt + 1)
                         }
                     }
                 } else {
-                    self.finish(key, nil)
+                    self.finish(key, gen: gen, nil)
                 }
                 return
             }
             self.decodeQueue.async {
                 self.lock.lock()
-                let stillWanted = self.pending[key] != nil
+                let stillActive = self.pending[key]?.gen == gen
                 self.lock.unlock()
-                guard stillWanted else { return }
+                guard stillActive else { return }
 
                 self.decodeGate.wait()
                 let img = ImageLoader.decode(data, maxPixel: maxPixel)
@@ -124,12 +146,13 @@ final class ImageLoader {
                     let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? Int(img.size.width * img.size.height * 4)
                     self.cache.setObject(img, forKey: key as NSString, cost: cost)
                 }
-                self.finish(key, img)
+                self.finish(key, gen: gen, img)
             }
         }
+        task.priority = curPriority
 
         lock.lock()
-        if var p = pending[key], !p.cancelled {
+        if var p = pending[key], p.gen == gen {
             p.task = task
             pending[key] = p
             lock.unlock()
@@ -144,8 +167,12 @@ final class ImageLoader {
         cache.removeAllObjects()
     }
 
-    private func finish(_ key: String, _ img: UIImage?) {
+    private func finish(_ key: String, gen: UInt64, _ img: UIImage?) {
         lock.lock()
+        guard let cur = pending[key], cur.gen == gen else {
+            lock.unlock()
+            return
+        }
         let p = pending.removeValue(forKey: key)
         if let list = p?.callbacks {
             for item in list { tokens.removeValue(forKey: item.id) }
@@ -186,6 +213,8 @@ extension UIImageView {
         set { objc_setAssociatedObject(self, &UIImageView.tokenKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
 
+    var isLoadingRemote: Bool { return loadToken != nil }
+
     func cancelRemote() {
         ImageLoader.shared.cancel(loadToken)
         loadToken = nil
@@ -194,16 +223,33 @@ extension UIImageView {
 
     /// Tải ảnh; nếu lỗi thì thử `fallback`.
     func setRemote(_ url: URL?, fallback: URL? = nil, maxPixel: Int = 640, done: ((Bool) -> Void)? = nil) {
-        // đang hiện đúng ảnh này rồi (ví dụ cập nhật lại ô): không xoá rồi vẽ lại
-        if url != nil, wanted == url, image != nil {
-            done?(true)
-            return
+        if let url = url, wanted == url {
+            if image != nil {
+                done?(true)
+                return
+            }
+            if loadToken != nil {
+                if done == nil { return }
+                let oldTok = loadToken
+                loadToken = ImageLoader.shared.load(url, maxPixel: maxPixel, priority: URLSessionTask.highPriority) { [weak self] img in
+                    guard let self = self, self.wanted == url else { return }
+                    self.loadToken = nil
+                    if img == nil, let f = fallback {
+                        self.setRemote(f, maxPixel: maxPixel, done: done)
+                        return
+                    }
+                    self.image = img
+                    done?(img != nil)
+                }
+                ImageLoader.shared.cancel(oldTok)
+                return
+            }
         }
         ImageLoader.shared.cancel(loadToken)
         loadToken = nil
         wanted = url
         image = nil
-        loadToken = ImageLoader.shared.load(url, maxPixel: maxPixel) { [weak self] img in
+        loadToken = ImageLoader.shared.load(url, maxPixel: maxPixel, priority: URLSessionTask.highPriority) { [weak self] img in
             guard let self = self, self.wanted == url else { return }
             self.loadToken = nil
             if img == nil, let f = fallback {

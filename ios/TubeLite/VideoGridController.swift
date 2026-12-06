@@ -209,9 +209,9 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
                 thumbURL = Core.shared.thumbURL(v.id)
             }
             var toks: [UUID] = []
-            if let t = ImageLoader.shared.load(thumbURL, maxPixel: 640, done: { _ in }) { toks.append(t) }
+            if let t = ImageLoader.shared.load(thumbURL, maxPixel: 640, priority: URLSessionTask.lowPriority, done: { _ in }) { toks.append(t) }
             if !v.isChannel, let a = v.avatar, !a.isEmpty,
-               let t = ImageLoader.shared.load(Core.shared.imageURL(a), maxPixel: 96, done: { _ in }) {
+               let t = ImageLoader.shared.load(Core.shared.imageURL(a), maxPixel: 96, priority: URLSessionTask.lowPriority, done: { _ in }) {
                 toks.append(t)
             }
             if !toks.isEmpty { prefetchTokens[ip] = toks }
@@ -256,6 +256,20 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
 
     func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt ip: IndexPath) {
         if ip.item >= items.count - 6 { loadMore() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        retryVisibleCells()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { retryVisibleCells() }
+    }
+
+    private func retryVisibleCells() {
+        for cell in collection.visibleCells {
+            (cell as? VideoCell)?.retryMissingImages()
+        }
     }
 
     /// Hàng chờ khi mở một video từ lưới này (lớp con như Playlist ghi đè).

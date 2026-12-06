@@ -141,6 +141,19 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func loadThumbIfNeeded() {
+        if thumb.image != nil || thumb.isLoadingRemote { return }
+        if let t = video.dearrowTime {
+            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id), maxPixel: 640)
+        } else {
+            thumb.setRemote(Core.shared.thumbURL(video.id), maxPixel: 640)
+        }
+    }
+
+    func cancelThumb() {
+        thumb.cancelRemote()
+    }
+
     /// Trang xem đang giữ quyền phát (mỗi lúc chỉ một).
     private static weak var active: WatchController?
 
@@ -207,6 +220,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             chapterLine.isHidden = chapters.isEmpty
             overlay.isHidden = (overlayLabel.text == nil)
             skipButton.isHidden = (askSegment == nil)
+            DispatchQueue.main.async { [weak self] in self?.loadVisibleRelatedThumbs() }
         }
         updateMiniBar()
         view.setNeedsLayout()
@@ -352,6 +366,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         scroll.contentInsetAdjustmentBehavior = .never
         sideScroll.contentInsetAdjustmentBehavior = .never
         sideScroll.alwaysBounceVertical = true
+        sideScroll.delegate = self
         sideScroll.indicatorStyle = scroll.indicatorStyle
         side.axis = .vertical
         side.spacing = 10
@@ -733,6 +748,13 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if !isMinimized && !isFull {
+            loadVisibleRelatedThumbs()
+        }
+    }
+
     /// Trình phát và lớp phủ (đang tải, nút bỏ qua) trong khung `pf` của `host`.
     private func layoutPlayer(_ pf: CGRect) {
         playerView.frame = pf
@@ -978,8 +1000,31 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     }
 
     func scrollViewDidScroll(_ s: UIScrollView) {
+        if !isMinimized && !isFull { loadVisibleRelatedThumbs() }
         guard s === scroll else { return }
         if s.contentOffset.y + s.bounds.height > s.contentSize.height - 800 { comments.loadMore() }
+    }
+
+    func scrollViewDidEndDecelerating(_ s: UIScrollView) {
+        if !isMinimized && !isFull { loadVisibleRelatedThumbs() }
+    }
+
+    func scrollViewDidEndDragging(_ s: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate && !isMinimized && !isFull { loadVisibleRelatedThumbs() }
+    }
+
+    private func loadVisibleRelatedThumbs() {
+        let rows: [(RelatedRow, UIScrollView)] =
+            queueStack.arrangedSubviews.compactMap { $0 as? RelatedRow }.map { ($0, twoColumns ? sideScroll : scroll) }
+            + relatedStack.arrangedSubviews.compactMap { $0 as? RelatedRow }.map { ($0, twoColumns ? sideScroll : scroll) }
+        for (row, container) in rows {
+            guard container.bounds.height > 0, row.bounds.height > 0 else { continue }
+            let visible = container.bounds.insetBy(dx: 0, dy: -450)
+            let rect = row.convert(row.bounds, to: container)
+            if rect.intersects(visible) {
+                row.loadThumbIfNeeded()
+            }
+        }
     }
 
     // MARK: Hiển thị
@@ -1024,7 +1069,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         let sig = "\(queueIndex):\(loop):" + queue.dropFirst(queueIndex + 1).prefix(10).map { $0.id }.joined(separator: ",")
         guard sig != renderedQueueSig else { return }
         renderedQueueSig = sig
-        queueStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        queueStack.arrangedSubviews.forEach {
+            ($0 as? RelatedRow)?.cancelThumb()
+            $0.removeFromSuperview()
+        }
         if queue.count > 1 {
             queueTitle.text = "Hàng chờ · \(queueIndex + 1)/\(queue.count)" + (loop ? " · Đang lặp" : "")
             for (i, v) in queue.enumerated().dropFirst(queueIndex + 1).prefix(10) {
@@ -1042,7 +1090,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         let ids = related.prefix(30).map { $0.id }
         guard ids != renderedRelatedIds else { return }
         renderedRelatedIds = ids
-        relatedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        relatedStack.arrangedSubviews.forEach {
+            ($0 as? RelatedRow)?.cancelThumb()
+            $0.removeFromSuperview()
+        }
         for v in related.prefix(30) {
             let row = RelatedRow(video: v)
             row.addTarget(self, action: #selector(openRelated(_:)), for: .touchUpInside)
@@ -1963,11 +2014,6 @@ final class RelatedRow: UIControl {
         thumb.clipsToBounds = true
         thumb.layer.cornerRadius = 6
         thumb.backgroundColor = Theme.card
-        if let t = video.dearrowTime {
-            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id), maxPixel: 360)
-        } else {
-            thumb.setRemote(Core.shared.thumbURL(video.id), maxPixel: 360)
-        }
         title.text = video.title
         title.numberOfLines = 2
         title.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
@@ -1989,6 +2035,19 @@ final class RelatedRow: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func loadThumbIfNeeded() {
+        if thumb.image != nil || thumb.isLoadingRemote { return }
+        if let t = video.dearrowTime {
+            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id), maxPixel: 640)
+        } else {
+            thumb.setRemote(Core.shared.thumbURL(video.id), maxPixel: 640)
+        }
+    }
+
+    func cancelThumb() {
+        thumb.cancelRemote()
+    }
 
     override var isHighlighted: Bool {
         didSet { alpha = isHighlighted ? 0.6 : 1 }

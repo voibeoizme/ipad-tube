@@ -59,8 +59,10 @@ final class VideoCell: UICollectionViewCell {
     @objc private func moreTapped() { onMore?(moreButton) }
 
     private var isChannel = false
+    private var currentVideo: Video?
 
     func configure(_ v: Video) {
+        currentVideo = v
         isChannel = v.isChannel
         backgroundColor = .clear
         thumb.backgroundColor = Theme.card
@@ -69,36 +71,13 @@ final class VideoCell: UICollectionViewCell {
         metaLabel.textColor = Theme.sub
         moreButton.tintColor = Theme.text
         thumb.contentMode = .scaleAspectFill
-        if v.isChannel {
-            thumb.setRemote(Core.shared.imageURL(v.avatar), maxPixel: 640)
-        } else if v.isPlaylist {
-            thumb.setRemote(Core.shared.imageURL(v.thumb), fallback: nil, maxPixel: 640)
-        } else if let t = v.dearrowTime {
-            thumb.setRemote(Core.shared.local("/dthumb/\(v.id)?t=\(t)"), fallback: Core.shared.thumbURL(v.id), maxPixel: 640)
-        } else {
-            thumb.setRemote(Core.shared.thumbURL(v.id), maxPixel: 640)
-        }
-        // ảnh đại diện kênh: có thì tải, không thì vòng tròn màu với chữ cái đầu
         showAvatar = !v.isChannel
         let name = v.channel ?? ""
         initial.text = name.first.map { String($0).uppercased() }
-        avatar.backgroundColor = VideoCell.color(for: v.channelId ?? name)
-        avatar.image = nil
-        initial.isHidden = false
-        // có ảnh thì ẩn chữ cái (trước đây chữ cái vẫn đè lên ảnh)
-        let loaded: (Bool) -> Void = { [weak self] ok in
-            guard ok, let self = self else { return }
-            self.initial.isHidden = true
-            self.avatar.backgroundColor = .clear
-        }
-        if showAvatar, !v.isChannel, let a = v.avatar, !a.isEmpty {
-            avatar.setRemote(Core.shared.imageURL(a), maxPixel: 96, done: loaded)
-        } else if showAvatar, let c = v.channelId, !c.isEmpty,
-                  let enc = c.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "@_-."))) {
-            // chưa có ảnh: hỏi theo mã kênh
-            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"), maxPixel: 96, done: loaded)
-        } else {
-            avatar.cancelRemote()
+        configureImages(v)
+        if avatar.image == nil {
+            avatar.backgroundColor = VideoCell.color(for: v.channelId ?? name)
+            initial.isHidden = false
         }
         avatar.isHidden = !showAvatar
         titleLabel.text = v.title
@@ -133,8 +112,42 @@ final class VideoCell: UICollectionViewCell {
         setNeedsLayout()
     }
 
+    private func configureImages(_ v: Video) {
+        if v.isChannel {
+            thumb.setRemote(Core.shared.imageURL(v.avatar), maxPixel: 640)
+        } else if v.isPlaylist {
+            thumb.setRemote(Core.shared.imageURL(v.thumb), fallback: nil, maxPixel: 640)
+        } else if let t = v.dearrowTime {
+            thumb.setRemote(Core.shared.local("/dthumb/\(v.id)?t=\(t)"), fallback: Core.shared.thumbURL(v.id), maxPixel: 640)
+        } else {
+            thumb.setRemote(Core.shared.thumbURL(v.id), maxPixel: 640)
+        }
+        let loaded: (Bool) -> Void = { [weak self] ok in
+            guard ok, let self = self else { return }
+            self.initial.isHidden = true
+            self.avatar.backgroundColor = .clear
+        }
+        if showAvatar, !v.isChannel, let a = v.avatar, !a.isEmpty {
+            avatar.setRemote(Core.shared.imageURL(a), maxPixel: 96, done: loaded)
+        } else if showAvatar, let c = v.channelId, !c.isEmpty,
+                  let enc = c.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "@_-."))) {
+            avatar.setRemote(Core.shared.local("/cavatar/\(enc)"), maxPixel: 96, done: loaded)
+        } else {
+            avatar.cancelRemote()
+            avatar.image = nil
+        }
+    }
+
+    func retryMissingImages() {
+        guard let v = currentVideo else { return }
+        if (thumb.image == nil && !thumb.isLoadingRemote) || (showAvatar && avatar.image == nil && !avatar.isLoadingRemote) {
+            configureImages(v)
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        currentVideo = nil
         thumb.cancelRemote()
         avatar.cancelRemote()
         avatar.image = nil
