@@ -16,12 +16,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private var pip: AVPictureInPictureController?
     private var holdSavedSpeed: Float?
 
-    private let topBar = UIView()
-    private let minButton = UIButton(type: .custom)
-    private let topTitle = UILabel()
-    private let topMore = UIButton(type: .custom)
-    private let topLine = UIView()
-
     private let miniBar = UIView()
     private let miniTitle = UILabel()
     private let miniChannel = UILabel()
@@ -54,8 +48,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let retryButton = UIButton(type: .system)
     private let skipButton = UIButton(type: .custom)
     private let segBar = SegmentBar()
-    /// Dòng tên chương đang xem (bấm để mở danh sách chương), như YouTube.
-    private let chapterLine = UIButton(type: .custom)
 
     private let scroll = UIScrollView()
     private let stack = UIStackView()
@@ -79,15 +71,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let laterButton = UIButton(type: .system)
     private let likeButton = UIButton(type: .system)
     private let dislikeButton = UIButton(type: .system)
+    private let shareButton = UIButton(type: .system)
     private let downloadButton = UIButton(type: .system)
     private let chatButton = UIButton(type: .system)
     private var liked = false
     private var disliked = false
-    private let qualityButton = UIButton(type: .system)
-    private let speedButton = UIButton(type: .system)
-    private let commentsButton = UIButton(type: .system)
-    private let chaptersButton = UIButton(type: .system)
-    private let audioButton = UIButton(type: .system)
     private let contentsPanel = VideoContentsPanel()
     private var keyboardHeight: CGFloat = 0
     private let descView = UITextView()
@@ -204,7 +192,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             miniHideTimer?.invalidate()
             miniHideTimer = nil
             segBar.isHidden = false
-            chapterLine.isHidden = chapters.isEmpty
             overlay.isHidden = (overlayLabel.text == nil)
             skipButton.isHidden = (askSegment == nil)
             DispatchQueue.main.async { [weak self] in self?.loadVisibleRelatedThumbs() }
@@ -253,19 +240,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         super.viewDidLoad()
         view.backgroundColor = Theme.bg
 
-        topBar.backgroundColor = Theme.bar
-        minButton.setImage(Icons.chevronDown(), for: .normal)
-        minButton.tintColor = Theme.text
-        minButton.addTarget(self, action: #selector(minimizeTap), for: .touchUpInside)
-        topTitle.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        topTitle.textColor = Theme.text
-        topMore.setImage(Icons.more(), for: .normal)
-        topMore.tintColor = Theme.text
-        topMore.addTarget(self, action: #selector(moreMenu(_:)), for: .touchUpInside)
-        topLine.backgroundColor = Theme.line
-        [minButton, topTitle, topMore, topLine].forEach { topBar.addSubview($0) }
-        view.addSubview(topBar)
-
         miniBar.backgroundColor = Theme.card
         miniBar.isHidden = true
         miniTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
@@ -286,7 +260,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         playerView.onPlayPause = { [weak self] in self?.togglePlay() }
         playerView.onNext = { [weak self] in self?.playNext() }
         playerView.onPrev = { [weak self] in self?.playPrev() }
+        playerView.onMinimize = { RootController.shared?.minimize() }
         playerView.onFullscreen = { [weak self] in self?.toggleFull() }
+        playerView.onChapters = { [weak self] in self?.showChapters() }
         playerView.onPiP = { [weak self] in self?.togglePiP() }
         playerView.onHoldSpeed = { [weak self] on in self?.setHoldSpeed(on) }
         playerView.onSwipeUp = { [weak self] in
@@ -337,14 +313,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         host.addSubview(skipButton)
         host.addSubview(segBar)
         segBar.onSeek = { [weak self] t in self?.seek(to: t) }
-        chapterLine.contentHorizontalAlignment = .left
-        chapterLine.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        chapterLine.setTitleColor(Theme.text, for: .normal)
-        chapterLine.titleLabel?.lineBreakMode = .byTruncatingTail
-        chapterLine.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-        chapterLine.addTarget(self, action: #selector(showChapters), for: .touchUpInside)
-        chapterLine.isHidden = true
-        host.addSubview(chapterLine)
 
         scroll.alwaysBounceVertical = true
         scroll.indicatorStyle = Theme.dark ? .white : .black
@@ -436,13 +404,14 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         actions.axis = .horizontal
         actions.spacing = 8
         actions.alignment = .center
-        for b in [chatButton, likeButton, dislikeButton, downloadButton, laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
+        for b in [chatButton, likeButton, dislikeButton, shareButton, downloadButton, laterButton] {
             chip(b)
             actions.addArrangedSubview(b)
         }
         laterButton.addTarget(self, action: #selector(toggleLater), for: .touchUpInside)
         likeButton.addTarget(self, action: #selector(toggleLike), for: .touchUpInside)
         dislikeButton.addTarget(self, action: #selector(toggleDislike), for: .touchUpInside)
+        shareButton.addTarget(self, action: #selector(shareChipTap), for: .touchUpInside)
         downloadButton.addTarget(self, action: #selector(download), for: .touchUpInside)
         chatButton.addTarget(self, action: #selector(openChat), for: .touchUpInside)
         NotificationCenter.default.addObserver(self, selector: #selector(downloadsChanged), name: .downloadsChanged, object: nil)
@@ -455,11 +424,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             self?.upNextVideo = nil
             self?.playerView.endScreen.suppressed = false
         }
-        qualityButton.addTarget(self, action: #selector(chooseQuality), for: .touchUpInside)
-        speedButton.addTarget(self, action: #selector(chooseSpeed), for: .touchUpInside)
-        audioButton.addTarget(self, action: #selector(toggleAudio), for: .touchUpInside)
-        chaptersButton.addTarget(self, action: #selector(showChapters), for: .touchUpInside)
-        commentsButton.addTarget(self, action: #selector(openComments), for: .touchUpInside)
         actionsScroll.showsHorizontalScrollIndicator = false
         actionsScroll.addSubview(actions)
         actions.translatesAutoresizingMaskIntoConstraints = false
@@ -623,12 +587,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         super.viewWillLayoutSubviews()
         let b = view.bounds
         if isMinimized {
-            topBar.isHidden = true
             scroll.isHidden = true
             sideScroll.isHidden = true
             contentsPanel.isHidden = true
             segBar.isHidden = true
-            chapterLine.isHidden = true
             overlay.isHidden = true
             skipButton.isHidden = true
             let infoH = RootController.miniInfoHeight
@@ -661,7 +623,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         let bottom = view.safeAreaInsets.bottom
         let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
         if isFull {
-            topBar.isHidden = true
             sideScroll.isHidden = true
             host.frame = b
             playerView.layer.cornerRadius = 0
@@ -672,7 +633,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             segBar.frame = CGRect(x: 20, y: b.height - inset - rowH - barH, width: b.width - 40, height: barH)
             playerView.bottomInset = inset + rowH + barH
             scroll.isHidden = true
-            chapterLine.alpha = 0
             if !contentsPanel.isHidden {
                 let pw = min(380, b.width * 0.44)
                 let py = max(top, 16)
@@ -680,16 +640,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             }
             return
         }
-        topBar.isHidden = false
-        let topBarH = top + 44
-        topBar.frame = CGRect(x: 0, y: 0, width: b.width, height: topBarH)
-        minButton.frame = CGRect(x: 8, y: top, width: 44, height: 44)
-        topMore.frame = CGRect(x: b.width - 52, y: top, width: 44, height: 44)
-        topTitle.frame = CGRect(x: 56, y: top, width: max(0, b.width - 112), height: 44)
-        topLine.frame = CGRect(x: 0, y: topBarH - 1 / UIScreen.main.scale, width: b.width, height: 1 / UIScreen.main.scale)
 
         scroll.isHidden = false
-        chapterLine.alpha = 1
         segBar.alpha = 1
         playerView.bottomInset = 0
 
@@ -697,21 +649,20 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         // (mô tả, bình luận) và cột đề xuất bên phải cuộn riêng.
         let wide = b.width >= 900
         if wide != twoColumns { setColumns(wide) }
-        sideScroll.isHidden = !wide
+        sideScroll.isHidden = !wide || !contentsPanel.isHidden
         let m: CGFloat = wide ? 20 : 0
+        let topY = top + (wide ? 12 : 0)
         let sideW: CGFloat = wide ? min(400, floor(b.width * 0.36)) : 0
         let leftW = wide ? b.width - sideW - m * 3 : b.width
         var ph = round(leftW * 9 / 16)
-        if b.width > b.height { ph = min(ph, (b.height - topBarH - bottom) * (wide ? 0.62 : 0.72)) }
+        if b.width > b.height { ph = min(ph, (b.height - topY - bottom) * (wide ? 0.68 : 0.75)) }
         let pw = wide ? round(min(leftW, ph * 16 / 9)) : leftW
-        let chH: CGFloat = chapterLine.isHidden ? 0 : 30
-        host.frame = CGRect(x: m, y: topBarH + (wide ? 12 : 0), width: leftW, height: ph + barH + chH)
+        host.frame = CGRect(x: m, y: topY, width: leftW, height: ph + barH)
         layoutPlayer(CGRect(x: (leftW - pw) / 2, y: 0, width: pw, height: ph))
         playerView.layer.cornerRadius = wide ? 12 : 0
         overlay.layer.cornerRadius = playerView.layer.cornerRadius
         overlay.clipsToBounds = true
         segBar.frame = CGRect(x: 0, y: ph, width: leftW, height: barH)
-        chapterLine.frame = CGRect(x: 0, y: ph + barH, width: leftW, height: chH)
 
         scroll.frame = CGRect(x: m, y: host.frame.maxY, width: leftW, height: b.height - host.frame.maxY)
         scroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: keyboardHeight, right: 0)
@@ -721,14 +672,14 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         stack.frame = CGRect(x: 0, y: 0, width: leftW, height: sz.height)
         scroll.contentSize = CGSize(width: leftW, height: sz.height + bottom)
         if wide {
-            sideScroll.frame = CGRect(x: m * 2 + leftW, y: topBarH, width: sideW, height: b.height - topBarH)
+            sideScroll.frame = CGRect(x: m * 2 + leftW, y: top, width: sideW, height: b.height - top)
             sideScroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
             let ss = side.systemLayoutSizeFitting(CGSize(width: sideW, height: 0),
                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
             side.frame = CGRect(x: 0, y: 12, width: sideW, height: ss.height)
             sideScroll.contentSize = CGSize(width: sideW, height: side.frame.maxY + 24 + bottom)
             if !contentsPanel.isHidden {
-                contentsPanel.frame = CGRect(x: m * 2 + leftW, y: topBarH + 12, width: sideW, height: max(200, b.height - topBarH - 12 - max(bottom, 12)))
+                contentsPanel.frame = CGRect(x: m * 2 + leftW, y: topY, width: sideW, height: max(200, b.height - topY - max(bottom, 12)))
             }
         } else if !contentsPanel.isHidden {
             contentsPanel.frame = CGRect(x: 12, y: host.frame.maxY + 8, width: max(200, b.width - 24), height: max(200, b.height - host.frame.maxY - 8 - max(bottom, 12)))
@@ -798,8 +749,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         disliked = false
         lastPos = 0
         title = v.title
-        topTitle.text = v.title
         playerView.title = v.title
+        playerView.chapterTitle = nil
         playerView.hideOtherVideos()
         details = [:]
         related = []
@@ -826,7 +777,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         segBar.segments = []
         segBar.chapters = []
         segBar.chapterTitles = []
-        chapterLine.isHidden = true
         segBar.duration = v.duration ?? 0
         if let s = start {
             resumeAt = s
@@ -934,7 +884,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             if let t = d["title"] as? String, !t.isEmpty {
                 self.video.title = t
                 self.title = t
-                self.topTitle.text = t
                 self.playerView.title = t
             }
             if let c = d["channel"] as? String { self.video.channel = c }
@@ -955,7 +904,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             }
             self.segBar.chapters = self.chapters.map { $0.t }
             self.segBar.chapterTitles = self.chapters.map { $0.title }
-            if !self.isMinimized { self.chapterLine.isHidden = self.chapters.isEmpty }
+            self.playerView.chapterTitle = self.segBar.chapterTitle(at: max(self.lastPos, 0)) ?? self.chapters.first?.title
             self.view.setNeedsLayout()
             self.renderInfo()
             self.updateButtons()
@@ -1113,24 +1062,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         dislikeButton.setTitle("Không thích", for: .normal)
         dislikeButton.tintColor = disliked ? UIColor(hex: 0x3ea6ff) : Theme.text
         dislikeButton.setTitleColor(disliked ? UIColor(hex: 0x3ea6ff) : Theme.text, for: .normal)
+        shareButton.setImage(Icons.share(), for: .normal)
+        shareButton.setTitle("Chia sẻ", for: .normal)
         let savedLater = Library.shared.isLater(video.id)
         laterButton.setImage(Icons.bookmark(filled: savedLater), for: .normal)
         laterButton.setTitle(savedLater ? "Đã lưu" : "Lưu", for: .normal)
-        qualityButton.setImage(Icons.sliders(), for: .normal)
-        qualityButton.setTitle("\(quality)p", for: .normal)
-        qualityButton.isHidden = audioOnly
-        speedButton.setImage(Icons.speed(), for: .normal)
-        speedButton.setTitle("\(String(format: "%g", speed))x", for: .normal)
-        audioButton.setImage(Icons.headphones(), for: .normal)
-        audioButton.setTitle(audioOnly ? "Đang chỉ nghe" : "Chỉ nghe", for: .normal)
-        audioButton.tintColor = audioOnly ? UIColor(hex: 0x3ea6ff) : Theme.text
-        audioButton.setTitleColor(audioOnly ? UIColor(hex: 0x3ea6ff) : Theme.text, for: .normal)
-        chaptersButton.setImage(Icons.chapters(), for: .normal)
-        chaptersButton.setTitle(chapters.isEmpty ? "Bản chép lời" : "Phân cảnh (\(chapters.count))", for: .normal)
-        chaptersButton.isHidden = false
-        let n = (details["commentCount"] as? NSNumber)?.doubleValue
-        commentsButton.setTitle("Bình luận" + (n.map { " (\(Fmt.count($0)))" } ?? ""), for: .normal)
-        commentsButton.isHidden = true // bình luận đã hiện sẵn trong trang
         poster.isHidden = !audioOnly
         playerView.channel = video.channel
         let nextV = queueIndex + 1 < queue.count ? queue[queueIndex + 1] : related.first
@@ -1277,14 +1213,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         load(queue[queueIndex], start: nil)
     }
 
-    @objc private func openComments() {
-        guard let top = details["topComments"] as? Int else { return }
-        let c = CommentsController(top: top, latest: details["latestComments"] as? Int)
-        c.onSeek = { [weak self] t in
-            self?.seek(to: t)
-            RootController.shared?.expand(animated: true)
-        }
-        RootController.shared?.minimizeAndPush(c)
+    @objc private func shareChipTap() {
+        shareVideo(from: shareButton)
     }
 
     @objc private func showChapters() {
@@ -1301,6 +1231,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     private func hideContentsPanel() {
         contentsPanel.isHidden = true
+        view.setNeedsLayout()
     }
 
     @objc private func moreMenu(_ sender: Any) {
@@ -1412,7 +1343,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         }
     }
 
-    @objc private func minimizeTap() { RootController.shared?.minimize() }
     @objc private func expandTap() { RootController.shared?.expand() }
     @objc private func miniPlayTap() {
         togglePlay()
@@ -1768,10 +1698,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if let r = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
             segBar.buffered = (r.start + r.duration).seconds
         }
-        if !chapterLine.isHidden, let title = segBar.chapterTitle(at: t) {
-            let text = "•  \(title)  ›"
-            if chapterLine.title(for: .normal) != text { chapterLine.setTitle(text, for: .normal) }
-        }
+        let ct = segBar.chapterTitle(at: t)
+        if playerView.chapterTitle != ct { playerView.chapterTitle = ct }
         if !contentsPanel.isHidden { contentsPanel.updateTime(t) }
         var mute = false
         var ask: [String: Any]?
@@ -1962,19 +1890,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if !playerView.attached { playerView.attached = true }
     }
 
-    @objc private func chooseQuality() {
-        present(DarkSheetController(title: "Chất lượng", items: qualityItems()), animated: true)
-    }
-
     private func setSpeed(_ s: Float, remember: Bool) {
         speed = s
         if player.rate > 0 { player.rate = s }
         if remember { Library.shared.setSpeed(s, forChannel: video.channelId) }
         updateButtons()
-    }
-
-    @objc private func chooseSpeed() {
-        present(DarkSheetController(title: "Tốc độ phát", items: speedItems()), animated: true)
     }
 
     private func present(sheet a: UIAlertController, from v: UIView) {

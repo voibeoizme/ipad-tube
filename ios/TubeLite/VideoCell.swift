@@ -203,6 +203,10 @@ final class VideoCell: UICollectionViewCell {
 final class PaddedLabel: UILabel {
     var inset = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
     override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: inset)) }
+    override var intrinsicContentSize: CGSize {
+        let s = super.intrinsicContentSize
+        return CGSize(width: s.width + inset.left + inset.right, height: s.height + inset.top + inset.bottom)
+    }
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let s = super.sizeThatFits(size)
         return CGSize(width: s.width + inset.left + inset.right, height: s.height + inset.top + inset.bottom)

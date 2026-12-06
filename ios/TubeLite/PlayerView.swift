@@ -23,7 +23,8 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
     private let airplay = AVRoutePickerView()
     private let ccButton = UIButton(type: .custom)
     private let gearButton = UIButton(type: .custom)
-    private let timeLabel = UILabel()
+    private let timeLabel = PaddedLabel()
+    private let chapterButton = UIButton(type: .custom)
     private let titleLabel = UILabel()
     // toàn màn hình (như YouTube): nút thu nhỏ ở góc trái, tên kênh, công tắc tự phát,
     // hàng nút thích / không thích / bình luận / lưu / chia sẻ / thêm, "Video khác"
@@ -86,7 +87,9 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
     var onPlayPause: (() -> Void)?
     var onNext: (() -> Void)?
     var onPrev: (() -> Void)?
+    var onMinimize: (() -> Void)?
     var onFullscreen: (() -> Void)?
+    var onChapters: (() -> Void)?
     var onPiP: (() -> Void)?
     var onHoldSpeed: ((Bool) -> Void)?
     var onSwipeUp: (() -> Void)?
@@ -99,12 +102,20 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         didSet {
             fullButton.setImage(isFullscreen ? Icons.exitFullscreen() : Icons.fullscreen(), for: .normal)
             titleLabel.isHidden = !isFullscreen
-            for v in [downButton, channelLabel, actionRow] as [UIView] { v.isHidden = !isFullscreen }
+            for v in [channelLabel, actionRow] as [UIView] { v.isHidden = !isFullscreen }
             autoSwitch.isOn = Library.shared.autoplay
             setNeedsLayout()
         }
     }
     var title: String? { didSet { titleLabel.text = title } }
+    var chapterTitle: String? {
+        didSet {
+            let s = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            chapterButton.isHidden = s.isEmpty
+            chapterButton.setTitle(s.isEmpty ? nil : "\(s)  ›", for: .normal)
+            setNeedsLayout()
+        }
+    }
     /// Vùng dưới cùng dành cho thanh tua (toàn màn hình).
     var bottomInset: CGFloat = 0 { didSet { setNeedsLayout() } }
 
@@ -150,16 +161,32 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         fullButton.addTarget(self, action: #selector(fullTap), for: .touchUpInside)
         ccButton.addTarget(self, action: #selector(ccTap), for: .touchUpInside)
         gearButton.addTarget(self, action: #selector(gearTap), for: .touchUpInside)
-        timeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        timeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         timeLabel.textColor = .white
+        timeLabel.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        timeLabel.layer.cornerRadius = 13
+        timeLabel.clipsToBounds = true
+        timeLabel.inset = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
         controls.addSubview(timeLabel)
+
+        chapterButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        chapterButton.setTitleColor(.white, for: .normal)
+        chapterButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        chapterButton.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        chapterButton.layer.cornerRadius = 13
+        chapterButton.clipsToBounds = true
+        chapterButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        chapterButton.isHidden = true
+        chapterButton.addTarget(self, action: #selector(chapterTap), for: .touchUpInside)
+        controls.addSubview(chapterButton)
+
         titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
         titleLabel.textColor = .white
         titleLabel.isHidden = true
         controls.addSubview(titleLabel)
         downButton.setImage(Icons.chevronDown(), for: .normal)
         downButton.tintColor = .white
-        downButton.addTarget(self, action: #selector(fullTap), for: .touchUpInside)
+        downButton.addTarget(self, action: #selector(downTap), for: .touchUpInside)
         controls.addSubview(downButton)
         channelLabel.font = UIFont.systemFont(ofSize: 14)
         channelLabel.textColor = UIColor(white: 1, alpha: 0.75)
@@ -286,7 +313,8 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         if d.isFinite && d > 0 { duration = d }
         endScreen.update(time: t)
         playButton.setImage(player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate ? Icons.pause() : Icons.play(), for: .normal)
-        let text = duration > 0 ? "\(Fmt.duration(t)) / \(Fmt.duration(duration))" : Fmt.duration(t)
+        let curStr = t < 1 ? "0:00" : Fmt.duration(t)
+        let text = duration > 0 ? "\(curStr) / \(Fmt.duration(duration))" : curStr
         if timeLabel.text != text {
             timeLabel.text = text
             setNeedsLayout()
@@ -400,7 +428,9 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         showControls()
     }
     @objc private func nextTap() { onNext?() }
+    @objc private func downTap() { if isFullscreen { onFullscreen?() } else { onMinimize?() }; showControls() }
     @objc private func fullTap() { onFullscreen?(); showControls() }
+    @objc private func chapterTap() { onChapters?(); showControls() }
     @objc private func pipTap() { onPiP?() }
     @objc private func gearTap() { onSettings?(gearButton); showControls(autoHide: false) }
     @objc private func swipedUp() { onSwipeUp?() }
@@ -549,9 +579,18 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         let bottom = b.height - bottomInset
         fullButton.frame = CGRect(x: b.width - 44 - pad, y: bottom - 44, width: 44, height: 44)
         timeLabel.sizeToFit()
-        timeLabel.frame = CGRect(x: pad + 8, y: bottom - 22 - timeLabel.bounds.height / 2, width: timeLabel.bounds.width, height: timeLabel.bounds.height)
+        let pillH: CGFloat = 26
+        let pillY = bottom - 22 - pillH / 2
+        timeLabel.frame = CGRect(x: pad + 8, y: pillY, width: timeLabel.bounds.width, height: pillH)
+        if !chapterButton.isHidden {
+            let cx = timeLabel.frame.maxX + 8
+            let maxCW = max(0, fullButton.frame.minX - cx - 8)
+            let cs = chapterButton.sizeThatFits(CGSize(width: maxCW, height: pillH))
+            chapterButton.frame = CGRect(x: cx, y: pillY, width: min(cs.width, maxCW), height: pillH)
+        }
         let topY: CGFloat = isFullscreen ? max(safeAreaInsets.top, 16) : 4
         let step: CGFloat = isFullscreen ? 48 : 40
+        downButton.frame = CGRect(x: pad, y: topY, width: 44, height: 44)
         gearButton.frame = CGRect(x: b.width - 44 - pad, y: topY, width: 44, height: 44)
         ccButton.frame = CGRect(x: gearButton.frame.minX - step, y: topY, width: 44, height: 44)
         var leftEdge = ccButton.isHidden ? gearButton.frame.minX : ccButton.frame.minX
@@ -565,7 +604,6 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         let sw = autoSwitch.bounds.size
         autoSwitch.frame.origin = CGPoint(x: leftEdge - (isFullscreen ? 14 : 8) - sw.width, y: topY + (44 - sw.height) / 2)
         if isFullscreen {
-            downButton.frame = CGRect(x: pad, y: topY, width: 44, height: 44)
             let tx = downButton.frame.maxX + 12
             let tw = max(0, autoSwitch.frame.minX - tx - 16)
             titleLabel.frame = CGRect(x: tx, y: topY, width: tw, height: 26)

@@ -475,7 +475,7 @@ final class VideoContentsPanel: UIView, UITableViewDataSource, UITableViewDelega
         if selectedTab == 0 {
             let c = tv.dequeueReusableCell(withIdentifier: "ch", for: ip) as! ChapterRowCell
             let ch = chapters[ip.row]
-            c.configure(videoId: videoId, title: ch.title, time: Fmt.duration(ch.t), active: ip.row == activeChapter)
+            c.configure(videoId: videoId, title: ch.title, time: ch.t < 1 ? "0:00" : Fmt.duration(ch.t), active: ip.row == activeChapter)
             return c
         }
         let c = tv.dequeueReusableCell(withIdentifier: "tr", for: ip) as! TranscriptRowCell
