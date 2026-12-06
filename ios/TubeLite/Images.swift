@@ -19,8 +19,6 @@ final class ImageLoader {
         cache.countLimit = 180
         cache.totalCostLimit = 28 << 20
         let urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 150 << 20, diskPath: "thumbs")
-        NotificationCenter.default.addObserver(self, selector: #selector(clearMemory),
-                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         func make(_ conns: Int) -> URLSession {
             let cfg = URLSessionConfiguration.default
             cfg.urlCache = urlCache
@@ -31,6 +29,8 @@ final class ImageLoader {
         }
         session = make(8)
         avatarSession = make(4)
+        NotificationCenter.default.addObserver(self, selector: #selector(clearMemory),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
     func load(_ url: URL?, done: @escaping (UIImage?) -> Void) {
