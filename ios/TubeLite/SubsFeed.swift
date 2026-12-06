@@ -1,8 +1,8 @@
 import UIKit
 
 /// Tab "Kênh đăng ký" kiểu YouTube: hàng ảnh kênh ở trên, bên dưới là video mới nhất
-/// của tất cả kênh, mới nhất trước. Đã đăng nhập: lấy bảng tin đăng ký của tài khoản;
-/// nếu không được thì tự gộp video mới của từng kênh đã lưu.
+/// của tất cả kênh đã theo dõi, xếp thuần từ mới đến cũ theo ngày đăng RSS; chỉ dùng
+/// bảng tin tài khoản (`FEsubscriptions`) khi chưa có danh sách kênh hoặc RSS trống.
 final class SubsFeedController: VideoGridController {
     private let strip = ChannelStrip()
     private var dirty = true
@@ -56,33 +56,48 @@ final class SubsFeedController: VideoGridController {
             return
         }
         showLoading()
-        let fromChannels = { [weak self] in
-            guard !subs.isEmpty else {
-                self?.show([], pager: nil, empty: "Chưa có video mới.")
-                return
-            }
-            Core.shared.call("feed", ["ids": subs.map { $0.id }]) { r in
+        var avatarById: [String: String] = [:]
+        for c in subs {
+            if let a = c.avatar, !a.isEmpty { avatarById[c.id] = a }
+        }
+        let fromAccount = { [weak self] in
+            guard let self = self else { return }
+            Core.shared.call("my_feed", ["which": "subs"]) { [weak self] r in
                 guard let self = self, t == self.token else { return }
                 switch r {
                 case .success(let v):
                     let d = v as? [String: Any] ?? [:]
-                    self.show(Video.list(d["items"]), pager: nil, empty: "Chưa có video mới.")
+                    let list = Video.list(d["items"]).filter { $0.isVideo }
+                    self.show(list, pager: d["pager"] as? Int, empty: "Chưa có video mới.")
                 case .failure(let e):
                     self.showError(e)
                 }
             }
         }
-        guard Account.shared.signedIn else { fromChannels(); return }
-        Core.shared.call("my_feed", ["which": "subs"]) { [weak self] r in
+        guard !subs.isEmpty else { fromAccount(); return }
+        Core.shared.call("feed", ["ids": subs.map { $0.id }]) { [weak self] r in
             guard let self = self, t == self.token else { return }
-            if case .success(let v) = r, let d = v as? [String: Any] {
-                let list = Video.list(d["items"]).filter { $0.isVideo }
-                if !list.isEmpty {
-                    self.show(list, pager: d["pager"] as? Int, empty: "Chưa có video mới.")
-                    return
+            switch r {
+            case .success(let v):
+                let d = v as? [String: Any] ?? [:]
+                var list = Video.list(d["items"])
+                for i in list.indices {
+                    if (list[i].avatar ?? "").isEmpty, let cid = list[i].channelId, let av = avatarById[cid] {
+                        list[i].avatar = av
+                    }
+                }
+                if list.isEmpty && Account.shared.signedIn {
+                    fromAccount()
+                } else {
+                    self.show(list, pager: nil, empty: "Chưa có video mới.")
+                }
+            case .failure(let e):
+                if Account.shared.signedIn {
+                    fromAccount()
+                } else {
+                    self.showError(e)
                 }
             }
-            fromChannels()
         }
     }
 }

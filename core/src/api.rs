@@ -530,6 +530,7 @@ async fn channel_latest(core: Arc<Core>, id: String) -> std::result::Result<Vec<
                     "date": v.publish_date.unix_timestamp(),
                     "channel": rss.name,
                     "channelId": rss.id,
+                    "avatar": crate::web::cached_avatar(&core, &rss.id),
                 })
             })
             .collect()),
@@ -553,7 +554,7 @@ async fn channel_latest(core: Arc<Core>, id: String) -> std::result::Result<Vec<
 
 async fn feed_items(core: &Arc<Core>, ids: Vec<String>) -> (Vec<Value>, Vec<String>) {
     let results: Vec<_> = futures::stream::iter(ids.into_iter().map(|id| channel_latest(core.clone(), id)))
-        .buffer_unordered(6)
+        .buffer_unordered(12)
         .collect()
         .await;
     let mut items = Vec::new();
@@ -565,13 +566,14 @@ async fn feed_items(core: &Arc<Core>, ids: Vec<String>) -> (Vec<Value>, Vec<Stri
         }
     }
     items.sort_by_key(|v| std::cmp::Reverse(v["date"].as_i64().unwrap_or(0)));
+    let mut seen = HashSet::new();
+    items.retain(|v| v["id"].as_str().is_some_and(|id| !id.is_empty() && seen.insert(id.to_string())));
     (items, failed)
 }
 
 async fn feed(core: &Arc<Core>, ids: Vec<String>) -> Result<Value> {
     let (mut items, failed) = feed_items(core, ids).await;
     items.truncate(200);
-    let items = spread_by_channel(items);
     Ok(json!({"items": items, "failed": failed}))
 }
 

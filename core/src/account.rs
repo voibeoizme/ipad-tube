@@ -142,11 +142,9 @@ pub async fn feed(core: &Arc<Core>, which: &str) -> Result<Value> {
         _ => bail!("không có mục {which}"),
     };
     let r = browse(core, json!({ "browseId": id })).await?;
-    let (mut items, cont) = collect(&r);
+    let (items, cont) = collect(&r);
+    let mut items = items;
     crate::web::fix_owners(core, &mut items).await;
-    if which == "subs" {
-        items = crate::api::spread_by_channel(items);
-    }
     let pager = cont.and_then(|c| crate::api::store_pager(core, crate::api::Pager::Tv(c)));
     Ok(json!({"items": items, "pager": pager}))
 }
