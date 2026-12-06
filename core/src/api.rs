@@ -126,6 +126,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "my_playlist" => account::playlist(core, arg_str(a, "id")).await,
         "like" => account::like(core, arg_str(a, "id"), arg_str(a, "kind")).await,
         "later_edit" => account::later_edit(core, arg_str(a, "id"), a["add"].as_bool().unwrap_or(true)).await,
+        "playlist_edit" => account::playlist_edit(core, arg_str(a, "playlistId"), arg_str(a, "id"), a["add"].as_bool().unwrap_or(true)).await,
+        "playlist_create" => account::playlist_create(core, arg_str(a, "title"), arg_str(a, "privacy"), arg_str(a, "id")).await,
+        "not_interested" => account::not_interested(core, arg_str(a, "token")).await,
+        "comment_post" => account::comment_post(core, arg_str(a, "id"), arg_str(a, "text")).await,
+        "comment_reply" => account::comment_reply(core, arg_str(a, "videoId"), arg_str(a, "commentId"), arg_str(a, "text")).await,
         "subscribe" => account::subscribe(core, arg_str(a, "id"), a["on"].as_bool().unwrap_or(true)).await,
         "download" => {
             let q = a["q"].as_u64().unwrap_or(720) as u32;
@@ -135,7 +140,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "download_cancel" => Ok(downloads::cancel(core, arg_str(a, "id"))),
         "transcript" => downloads::transcript(core, arg_str(a, "id"), arg_str(a, "format")).await,
         "player_extras" => crate::web::player_extras(core, arg_str(a, "id")).await,
-        "live_chat" => crate::livechat::fetch(core, arg_str(a, "id"), arg_str(a, "cont")).await,
+        "live_chat" => crate::livechat::fetch(core, arg_str(a, "id"), arg_str(a, "cont"), a["incognito"].as_bool().unwrap_or(false)).await,
+        "live_chat_send" => crate::livechat::send(core, arg_str(a, "params"), arg_str(a, "text")).await,
         "logs" => Ok(json!(crate::log_text())),
         "log" => {
             crate::log(format!("[app] {}", arg_str(a, "text")));

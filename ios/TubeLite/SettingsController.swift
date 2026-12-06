@@ -246,10 +246,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
     private func rebuildUI() {
         // Dựng lại giao diện với màu mới, rồi mở lại trang Cài đặt.
         AppDelegate.shared.rebuild(selectedTab: 2)
-        if let tabs = AppDelegate.shared.window?.rootViewController as? UITabBarController,
-           let nav = tabs.selectedViewController as? UINavigationController {
-            nav.pushViewController(SettingsController(style: .grouped), animated: false)
-        }
+        RootController.shared?.selectedNav?.pushViewController(SettingsController(style: .grouped), animated: false)
     }
 
     // MARK: Nhập / xuất
@@ -375,25 +372,56 @@ final class BlockedController: UITableViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "+ Từ khoá", style: .plain, target: self, action: #selector(addWord))
     }
 
-    override func numberOfSections(in tv: UITableView) -> Int { return 2 }
-    override func tableView(_ tv: UITableView, titleForHeaderInSection s: Int) -> String? { return s == 0 ? "Kênh" : "Từ khoá trong tiêu đề" }
+    override func numberOfSections(in tv: UITableView) -> Int { return 3 }
+    override func tableView(_ tv: UITableView, titleForHeaderInSection s: Int) -> String? {
+        return s == 0 ? "Kênh" : s == 1 ? "Từ khoá trong tiêu đề" : "Video Không quan tâm"
+    }
     override func tableView(_ tv: UITableView, titleForFooterInSection s: Int) -> String? {
-        return s == 0 ? "Chặn kênh bằng cách giữ lâu một video hoặc từ menu ••• khi xem. Vuốt sang trái để bỏ chặn." : nil
+        if s == 0 { return "Chặn kênh bằng cách giữ lâu một video hoặc từ menu ••• khi xem. Vuốt sang trái để bỏ chặn." }
+        if s == 2 { return "Bấm vào dòng trên để hiện lại các video bạn đã đánh dấu “Không quan tâm”." }
+        return nil
     }
     override func tableView(_ tv: UITableView, numberOfRowsInSection s: Int) -> Int {
-        return s == 0 ? Library.shared.blockedChannels.count : Library.shared.blockedWords.count
+        return s == 0 ? Library.shared.blockedChannels.count : s == 1 ? Library.shared.blockedWords.count : 1
     }
 
     override func tableView(_ tv: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         let c = UITableViewCell(style: .default, reuseIdentifier: nil)
         c.backgroundColor = Theme.card
         c.textLabel?.textColor = Theme.text
-        c.textLabel?.text = ip.section == 0 ? Library.shared.blockedChannels[ip.row].name : Library.shared.blockedWords[ip.row]
-        c.selectionStyle = .none
+        if ip.section == 0 {
+            c.textLabel?.text = Library.shared.blockedChannels[ip.row].name
+            c.selectionStyle = .none
+        } else if ip.section == 1 {
+            c.textLabel?.text = Library.shared.blockedWords[ip.row]
+            c.selectionStyle = .none
+        } else {
+            let n = Library.shared.dismissedIds.count
+            c.textLabel?.text = n > 0 ? "Đặt lại danh sách đã ẩn (\(n) video)" : "Chưa ẩn video nào"
+            c.textLabel?.textColor = n > 0 ? Theme.accent : Theme.sub
+            c.selectionStyle = n > 0 ? .default : .none
+        }
         return c
     }
 
+    override func tableView(_ tv: UITableView, canEditRowAt ip: IndexPath) -> Bool {
+        return ip.section < 2
+    }
+
+    override func tableView(_ tv: UITableView, didSelectRowAt ip: IndexPath) {
+        tv.deselectRow(at: ip, animated: true)
+        guard ip.section == 2, !Library.shared.dismissedIds.isEmpty else { return }
+        let a = UIAlertController(title: "Hiện lại video đã ẩn?", message: nil, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))
+        a.addAction(UIAlertAction(title: "Đặt lại", style: .destructive) { _ in
+            Library.shared.clearDismissed()
+            tv.reloadData()
+        })
+        present(a, animated: true)
+    }
+
     override func tableView(_ tv: UITableView, commit style: UITableViewCell.EditingStyle, forRowAt ip: IndexPath) {
+        guard ip.section < 2 else { return }
         if ip.section == 0 { Library.shared.unblock(at: ip.row) } else { Library.shared.removeBlockedWord(at: ip.row) }
         tv.reloadData()
     }

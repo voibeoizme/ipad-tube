@@ -37,6 +37,7 @@ final class Library {
         var pauseHistory = false
         var normalizeVolume = true
         var hideMembers = true
+        var dismissedIds: [String] = []
 
         init() {}
 
@@ -69,6 +70,7 @@ final class Library {
             pauseHistory = (try? c.decodeIfPresent(Bool.self, forKey: .pauseHistory)) ?? nil ?? d.pauseHistory
             normalizeVolume = (try? c.decodeIfPresent(Bool.self, forKey: .normalizeVolume)) ?? nil ?? d.normalizeVolume
             hideMembers = (try? c.decodeIfPresent(Bool.self, forKey: .hideMembers)) ?? nil ?? d.hideMembers
+            dismissedIds = (try? c.decodeIfPresent([String].self, forKey: .dismissedIds)) ?? nil ?? d.dismissedIds
         }
     }
 
@@ -184,6 +186,24 @@ final class Library {
     // MARK: Chặn
     var blockedChannels: [Channel] { return d.blockedChannels }
     var blockedWords: [String] { return d.blockedWords }
+    var dismissedIds: [String] { return d.dismissedIds }
+
+    func dismiss(_ v: Video) {
+        guard v.isVideo else { return }
+        if !d.dismissedIds.contains(v.id) {
+            d.dismissedIds.insert(v.id, at: 0)
+            if d.dismissedIds.count > 500 { d.dismissedIds.removeLast(d.dismissedIds.count - 500) }
+            save()
+        }
+        if Account.shared.signedIn, let tok = v.feedbackToken, !tok.isEmpty {
+            Core.shared.call("not_interested", ["token": tok]) { _ in }
+        }
+    }
+
+    func clearDismissed() {
+        d.dismissedIds = []
+        save()
+    }
 
     func isBlocked(channelId: String?) -> Bool {
         guard let id = channelId, !id.isEmpty else { return false }
@@ -296,8 +316,10 @@ final class Library {
     /// Bỏ những mục bị ẩn hoặc bị chặn theo cài đặt.
     func filter(_ items: [Video], allowShorts: Bool = false) -> [Video] {
         let words = d.blockedWords
+        let dismissed = Set(d.dismissedIds)
         return items.filter { v in
             if v.isChannel { return !isBlocked(channelId: v.id) }
+            if dismissed.contains(v.id) { return false }
             if isBlocked(channelId: v.channelId) { return false }
             let t = v.title.lowercased()
             if words.contains(where: { t.contains($0) }) { return false }

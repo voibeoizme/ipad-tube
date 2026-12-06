@@ -6,13 +6,17 @@ final class InlineComments: UIStackView, UITextViewDelegate {
     private let header = UIStackView()
     private let countLabel = UILabel()
     private let seg = UISegmentedControl(items: ["Hàng đầu", "Mới nhất"])
+    private let composeBtn = UIButton(type: .system)
     private let list = UIStackView()
     private let status = UILabel()
+    private var videoId = ""
     private var pagers: [Int?] = [nil, nil]
     private var pager: Int?
     private var loading = false
     private var token = 0
     var onSeek: ((Double) -> Void)?
+    var onCompose: (() -> Void)?
+    var onReply: ((String, String, CommentView) -> Void)?
     var onReplies: ((Int, [String: Any]) -> Void)?
     var onLayout: (() -> Void)?
 
@@ -32,6 +36,15 @@ final class InlineComments: UIStackView, UITextViewDelegate {
         header.addArrangedSubview(seg)
         header.addArrangedSubview(UIView())
         addArrangedSubview(header)
+        composeBtn.setTitle("  Viết bình luận…", for: .normal)
+        composeBtn.contentHorizontalAlignment = .left
+        composeBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14)
+        composeBtn.setTitleColor(Theme.sub, for: .normal)
+        composeBtn.backgroundColor = Theme.card
+        composeBtn.layer.cornerRadius = 10
+        composeBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        composeBtn.addTarget(self, action: #selector(composeTap), for: .touchUpInside)
+        addArrangedSubview(composeBtn)
         list.axis = .vertical
         list.spacing = 0
         addArrangedSubview(list)
@@ -45,19 +58,41 @@ final class InlineComments: UIStackView, UITextViewDelegate {
 
     required init(coder: NSCoder) { fatalError() }
 
+    @objc private func composeTap() { onCompose?() }
+
     /// Mở bình luận của video mới (`top`/`latest`: mã trang của lõi).
-    func reset(count: Double?, top: Int?, latest: Int?) {
+    func reset(videoId: String, count: Double?, top: Int?, latest: Int?) {
+        self.videoId = videoId
         token += 1
         loading = false
         list.arrangedSubviews.forEach { $0.removeFromSuperview() }
         pagers = [top, latest]
         seg.selectedSegmentIndex = 0
         seg.isHidden = latest == nil
+        composeBtn.isHidden = !Account.shared.signedIn || top == nil
         countLabel.text = count.map { "\(Fmt.full($0)) bình luận" } ?? "Bình luận"
         pager = top
         isHidden = false
         status.text = top == nil ? "Bình luận đã bị tắt." : "Đang tải bình luận…"
         loadMore()
+    }
+
+    func prependLocalComment(text: String) {
+        let c: [String: Any] = [
+            "id": "",
+            "author": Account.shared.name ?? "Bạn",
+            "avatar": Account.shared.avatar ?? "",
+            "date": "vừa xong",
+            "text": text,
+            "replyCount": 0,
+        ]
+        let row = CommentView(c)
+        row.body.delegate = self
+        row.linkDelegate = self
+        row.onLayout = { [weak self] in self?.onLayout?() }
+        list.insertArrangedSubview(row, at: 0)
+        status.isHidden = true
+        onLayout?()
     }
 
     func clear() {
@@ -97,6 +132,10 @@ final class InlineComments: UIStackView, UITextViewDelegate {
                     row.body.delegate = self
                     row.linkDelegate = self
                     row.onLayout = { [weak self] in self?.onLayout?() }
+                    row.onReply = { [weak self] cid, author in
+                        guard let self = self else { return }
+                        self.onReply?(cid, author, row)
+                    }
                     self.list.addArrangedSubview(row)
                 }
                 if self.list.arrangedSubviews.isEmpty {
@@ -129,9 +168,13 @@ final class CommentView: UIView {
     let head = UILabel()
     let body = UITextView()
     let foot = UIButton(type: .custom)
+    private let replyBtn = UIButton(type: .system)
     var onReplies: (() -> Void)?
+    var onReply: ((String, String) -> Void)?
     var onLayout: (() -> Void)?
     weak var linkDelegate: UITextViewDelegate?
+    private let commentId: String
+    private let authorName: String
     /// Phản hồi mở ngay bên dưới bình luận (như YouTube), không mở trang mới.
     private let replies = UIStackView()
     private let moreReplies = UIButton(type: .custom)
@@ -147,6 +190,8 @@ final class CommentView: UIView {
 
     init(_ c: [String: Any], indent: Bool = false) {
         self.indent = indent
+        self.commentId = c["id"] as? String ?? ""
+        self.authorName = c["author"] as? String ?? ""
         super.init(frame: .zero)
         replyPager = c["replies"] as? Int
         avatar.layer.cornerRadius = 18
@@ -188,6 +233,11 @@ final class CommentView: UIView {
             foot.setTitle(text, for: .normal)
             foot.isUserInteractionEnabled = false
         }
+        replyBtn.setTitle("Trả lời", for: .normal)
+        replyBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        replyBtn.setTitleColor(Theme.sub, for: .normal)
+        replyBtn.isHidden = indent || !Account.shared.signedIn || commentId.isEmpty
+        replyBtn.addTarget(self, action: #selector(replyTap), for: .touchUpInside)
         self.replies.axis = .vertical
         self.replies.spacing = 0
         self.replies.isHidden = true
@@ -198,12 +248,13 @@ final class CommentView: UIView {
         moreReplies.setTitle("↳ Hiện thêm phản hồi", for: .normal)
         moreReplies.addTarget(self, action: #selector(loadReplies), for: .touchUpInside)
         moreReplies.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        for v in [avatar, head, body, foot, self.replies] as [UIView] {
+        for v in [avatar, head, body, foot, replyBtn, self.replies] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         let size: CGFloat = indent ? 26 : 36
         avatar.layer.cornerRadius = size / 2
+        let hasFoot = !f.isEmpty || replies > 0 || !replyBtn.isHidden
         NSLayoutConstraint.activate([
             avatar.leadingAnchor.constraint(equalTo: leadingAnchor),
             avatar.topAnchor.constraint(equalTo: topAnchor, constant: 12),
@@ -217,8 +268,10 @@ final class CommentView: UIView {
             body.trailingAnchor.constraint(equalTo: trailingAnchor),
             foot.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 2),
             foot.leadingAnchor.constraint(equalTo: head.leadingAnchor),
-            foot.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            foot.heightAnchor.constraint(equalToConstant: f.isEmpty && replies == 0 ? 4 : 30),
+            foot.trailingAnchor.constraint(lessThanOrEqualTo: replyBtn.leadingAnchor, constant: -12),
+            foot.heightAnchor.constraint(equalToConstant: hasFoot ? 30 : 4),
+            replyBtn.centerYAnchor.constraint(equalTo: foot.centerYAnchor),
+            replyBtn.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             self.replies.topAnchor.constraint(equalTo: foot.bottomAnchor),
             self.replies.leadingAnchor.constraint(equalTo: head.leadingAnchor),
             self.replies.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -237,6 +290,34 @@ final class CommentView: UIView {
         let r = (a.string as NSString).range(of: old)
         if r.location != NSNotFound { a.replaceCharacters(in: r, with: new) }
         foot.setAttributedTitle(a, for: .normal)
+    }
+
+    @objc private func replyTap() {
+        onReply?(commentId, authorName)
+    }
+
+    func appendLocalReply(text: String) {
+        if !expanded {
+            expanded = true
+            setFoot(true)
+            self.replies.isHidden = false
+            bottomClosed.isActive = false
+            bottomOpen.isActive = true
+        }
+        let c: [String: Any] = [
+            "id": "",
+            "author": Account.shared.name ?? "Bạn",
+            "avatar": Account.shared.avatar ?? "",
+            "date": "vừa xong",
+            "text": text,
+            "replyCount": 0,
+        ]
+        let row = CommentView(c, indent: true)
+        row.body.delegate = linkDelegate
+        self.replies.addArrangedSubview(row)
+        setNeedsLayout()
+        invalidateIntrinsicContentSize()
+        onLayout?()
     }
 
     @objc private func repliesTap() {

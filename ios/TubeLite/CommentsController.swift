@@ -113,9 +113,7 @@ final class CommentsController: UITableViewController, UITextViewDelegate {
     func textView(_ textView: UITextView, shouldInteractWith url: URL, in range: NSRange, interaction: UITextItemInteraction) -> Bool {
         if url.scheme == "tube-seek", let t = Double(url.host ?? "") {
             onSeek?(t)
-            if let w = navigationController?.viewControllers.last(where: { $0 is WatchController }) {
-                navigationController?.popToViewController(w, animated: true)
-            }
+            RootController.shared?.expand(animated: true)
             return false
         }
         return true

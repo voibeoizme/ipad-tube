@@ -111,6 +111,43 @@ async fn tv_call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> 
     Ok(v)
 }
 
+pub async fn auth_ios_call(core: &Core, endpoint: &str, mut body: Value) -> Result<Value> {
+    if !signed_in(core) {
+        bail!("Chưa đăng nhập tài khoản Google");
+    }
+    let token = core.rp.user_auth_access_token().await.map_err(|e| anyhow!("Phiên đăng nhập hết hạn, hãy đăng nhập lại ({e})"))?;
+    body["context"] = json!({
+        "client": {
+            "clientName": "IOS",
+            "clientVersion": crate::hlsclient::IOS_VERSION,
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+            "hl": "vi",
+            "gl": "VN"
+        }
+    });
+    let rb = core
+        .http
+        .post(format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"))
+        .header("User-Agent", crate::hlsclient::IOS_UA)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-YouTube-Client-Name", "5")
+        .header("X-YouTube-Client-Version", crate::hlsclient::IOS_VERSION)
+        .header("Origin", "https://www.youtube.com")
+        .timeout(std::time::Duration::from_secs(20))
+        .json(&body);
+    let resp = crate::send_retry(rb).await?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
+        bail!("YouTube trả về {status} {msg}");
+    }
+    Ok(v)
+}
+
 async fn browse(core: &Core, body: Value) -> Result<Value> {
     tv_call(core, "browse", body).await
 }
@@ -221,15 +258,174 @@ pub async fn like(core: &Arc<Core>, video: &str, kind: &str) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Thêm / bỏ video khỏi danh sách "Xem sau" của tài khoản.
-pub async fn later_edit(core: &Arc<Core>, video: &str, add: bool) -> Result<Value> {
+/// Thêm / bỏ video khỏi một playlist bất kỳ (mặc định "WL" = Xem sau).
+pub async fn playlist_edit(core: &Arc<Core>, playlist_id: &str, video: &str, add: bool) -> Result<Value> {
+    if playlist_id.is_empty() || video.is_empty() {
+        bail!("Thiếu mã playlist hoặc video");
+    }
     let action = if add {
         json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": video })
     } else {
         json!({ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": video })
     };
-    tv_call(core, "browse/edit_playlist", json!({ "playlistId": "WL", "actions": [action] })).await?;
+    tv_call(core, "browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": [action] })).await?;
     Ok(Value::Null)
+}
+
+/// Thêm / bỏ video khỏi danh sách "Xem sau" của tài khoản.
+pub async fn later_edit(core: &Arc<Core>, video: &str, add: bool) -> Result<Value> {
+    playlist_edit(core, "WL", video, add).await
+}
+
+/// Tạo playlist mới (và thêm sẵn video nếu có).
+pub async fn playlist_create(core: &Arc<Core>, title: &str, privacy: &str, video: &str) -> Result<Value> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("Tên playlist không được trống");
+    }
+    let privacy = match privacy {
+        "PUBLIC" | "UNLISTED" | "PRIVATE" => privacy,
+        _ => "PRIVATE",
+    };
+    let mut body = json!({ "title": title, "privacyStatus": privacy });
+    if !video.is_empty() {
+        body["videoIds"] = json!([video]);
+    }
+    let r = tv_call(core, "playlist/create", body).await?;
+    Ok(json!({ "id": r.get("playlistId").and_then(Value::as_str).unwrap_or("") }))
+}
+
+/// Gửi phản hồi "Không quan tâm" lên tài khoản (nếu có token).
+pub async fn not_interested(core: &Arc<Core>, token: &str) -> Result<Value> {
+    if token.is_empty() || !signed_in(core) {
+        return Ok(Value::Null);
+    }
+    tv_call(core, "feedback", json!({ "feedbackTokens": [token] })).await?;
+    Ok(Value::Null)
+}
+
+fn find_comment_continuation(r: &Value) -> Option<String> {
+    let mut panels = Vec::new();
+    find_all(r, "engagementPanelSectionListRenderer", &mut panels);
+    for p in panels {
+        let tid = p.get("targetId").and_then(Value::as_str).unwrap_or("");
+        let sid = p.get("sectionIdentifier").and_then(Value::as_str).unwrap_or("");
+        if tid == "engagement-panel-comments-section" || sid == "comment-item-section" {
+            if let Some(t) = find(p, "continuationCommand").and_then(|c| c.get("token")).and_then(Value::as_str) {
+                return Some(t.to_string());
+            }
+        }
+    }
+    let mut secs = Vec::new();
+    find_all(r, "itemSectionRenderer", &mut secs);
+    for s in secs {
+        let sid = s.get("sectionIdentifier").and_then(Value::as_str).unwrap_or("");
+        if sid == "comment-item-section" {
+            if let Some(t) = find(s, "continuationCommand").and_then(|c| c.get("token")).and_then(Value::as_str) {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn find_create_comment_params(r: &Value) -> Option<String> {
+    find(r, "createCommentEndpoint")
+        .and_then(|e| e.get("createCommentParams"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn find_reply_params_in(v: &Value) -> Option<String> {
+    find(v, "createCommentReplyEndpoint")
+        .and_then(|e| e.get("createReplyParams"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn contains_comment_id(v: &Value, comment_id: &str) -> bool {
+    match v {
+        Value::Object(m) => m.iter().any(|(k, c)| {
+            ((k == "commentId" || k == "commentKey") && c.as_str().is_some_and(|s| s.contains(comment_id)))
+                || contains_comment_id(c, comment_id)
+        }),
+        Value::Array(a) => a.iter().any(|c| contains_comment_id(c, comment_id)),
+        Value::String(s) => s == comment_id,
+        _ => false,
+    }
+}
+
+fn find_reply_params(r: &Value, comment_id: &str) -> Option<String> {
+    for key in ["commentThreadRenderer", "commentRenderer", "commentViewModel", "commentEntityPayload"] {
+        let mut list = Vec::new();
+        find_all(r, key, &mut list);
+        for item in list {
+            if contains_comment_id(item, comment_id) {
+                if let Some(p) = find_reply_params_in(item) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    // Một số phản hồi đặt params trong thread renderer bao ngoài hoặc chính đối tượng trùng id
+    if contains_comment_id(r, comment_id) {
+        if let Some(p) = find_reply_params_in(r) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub async fn comment_post(core: &Arc<Core>, video_id: &str, body_text: &str) -> Result<Value> {
+    let body_text = body_text.trim();
+    if body_text.is_empty() {
+        bail!("Nội dung bình luận không được trống");
+    }
+    if video_id.len() != 11 {
+        bail!("Mã video không hợp lệ");
+    }
+    let next_r = auth_ios_call(core, "next", json!({ "videoId": video_id })).await?;
+    let mut params = find_create_comment_params(&next_r);
+    if params.is_none() {
+        if let Some(cont) = find_comment_continuation(&next_r) {
+            let r2 = auth_ios_call(core, "next", json!({ "continuation": cont })).await?;
+            params = find_create_comment_params(&r2);
+        }
+    }
+    let Some(params) = params else {
+        bail!("Không gửi được bình luận cho video này (YouTube không cấp quyền hoặc đã tắt bình luận)");
+    };
+    let r = auth_ios_call(core, "comment/create_comment", json!({ "createCommentParams": params, "commentText": body_text })).await?;
+    Ok(json!({ "ok": true, "id": r.pointer("/actions/0/createCommentAction/contents/commentThreadRenderer/comment/commentRenderer/commentId") }))
+}
+
+pub async fn comment_reply(core: &Arc<Core>, video_id: &str, comment_id: &str, body_text: &str) -> Result<Value> {
+    let body_text = body_text.trim();
+    if body_text.is_empty() {
+        bail!("Nội dung trả lời không được trống");
+    }
+    if video_id.len() != 11 || comment_id.is_empty() {
+        bail!("Thiếu mã video hoặc bình luận");
+    }
+    let mut cur = auth_ios_call(core, "next", json!({ "videoId": video_id })).await?;
+    let mut params = find_reply_params(&cur, comment_id);
+    if params.is_none() {
+        let mut cont = find_comment_continuation(&cur);
+        for _ in 0..3 {
+            let Some(c) = cont.take() else { break };
+            cur = auth_ios_call(core, "next", json!({ "continuation": c })).await?;
+            params = find_reply_params(&cur, comment_id);
+            if params.is_some() {
+                break;
+            }
+            cont = find(&cur, "continuationCommand").and_then(|x| x.get("token")).and_then(Value::as_str).map(str::to_string);
+        }
+    }
+    let Some(params) = params else {
+        bail!("Không tìm thấy ngữ cảnh trả lời cho bình luận này (có thể bình luận nằm quá xa hoặc YouTube hạn chế)");
+    };
+    auth_ios_call(core, "comment/create_comment_reply", json!({ "createReplyParams": params, "commentText": body_text })).await?;
+    Ok(json!({ "ok": true }))
 }
 
 pub async fn subscribe(core: &Arc<Core>, channel: &str, on: bool) -> Result<Value> {
@@ -411,6 +607,31 @@ fn walk(v: &Value, items: &mut Vec<Value>, cont: &mut Option<String>, seen: &mut
     }
 }
 
+fn extract_feedback_token(v: &Value) -> Option<String> {
+    let mut candidates = Vec::new();
+    for key in ["menu", "onLongPressCommand"] {
+        if let Some(sub) = v.get(key) {
+            for item_key in ["menuServiceItemRenderer", "menuNavigationItemRenderer"] {
+                let mut items = Vec::new();
+                find_all(sub, item_key, &mut items);
+                for it in items {
+                    if let Some(tok) = find(it, "feedbackEndpoint").and_then(|f| f.get("feedbackToken")).and_then(Value::as_str) {
+                        let label = it.get("text").map(text).unwrap_or_default().to_lowercase();
+                        if label.contains("không quan tâm") || label.contains("not interested") {
+                            return Some(tok.to_string());
+                        }
+                        candidates.push(tok.to_string());
+                    }
+                }
+            }
+            if let Some(tok) = find(sub, "feedbackEndpoint").and_then(|f| f.get("feedbackToken")).and_then(Value::as_str) {
+                candidates.push(tok.to_string());
+            }
+        }
+    }
+    candidates.into_iter().next()
+}
+
 fn parse_video(r: &Value) -> Option<Value> {
     if is_ad(r) {
         return None;
@@ -434,6 +655,7 @@ fn parse_video(r: &Value) -> Option<Value> {
         "viewsText": views, "dateText": date,
         "channel": channel, "channelId": channel_id,
         "members": is_members_only(r),
+        "feedbackToken": extract_feedback_token(r),
     }))
 }
 
@@ -493,6 +715,7 @@ fn parse_tile(t: &Value) -> Option<Value> {
         "viewsText": views, "dateText": date, "live": live,
         "channel": channel, "channelId": channel_id,
         "members": is_members_only(t),
+        "feedbackToken": extract_feedback_token(t),
     }))
 }
 
@@ -710,5 +933,44 @@ mod tests {
             s
         };
         assert_eq!(channel_id_from_params(&enc).as_deref(), Some("UCabcdefghijklmnopqrstuv"));
+    }
+
+    #[test]
+    fn feedback_and_comment_params() {
+        let tile = json!({
+            "onLongPressCommand": {
+                "menuRenderer": {
+                    "items": [
+                        {"menuServiceItemRenderer": {"text": {"simpleText": "Không quan tâm"}, "serviceEndpoint": {"feedbackEndpoint": {"feedbackToken": "TOK_NI"}}}}
+                    ]
+                }
+            }
+        });
+        assert_eq!(extract_feedback_token(&tile).as_deref(), Some("TOK_NI"));
+
+        let next_resp = json!({
+            "createCommentEndpoint": {"createCommentParams": "CCP_123"},
+            "commentThreadRenderer": {
+                "comment": {
+                    "commentRenderer": {
+                        "commentId": "UgxABC",
+                        "actionButtons": {
+                            "commentActionButtonsRenderer": {
+                                "replyButton": {
+                                    "buttonRenderer": {
+                                        "navigationEndpoint": {
+                                            "createCommentReplyEndpoint": {"createReplyParams": "CRP_456"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(find_create_comment_params(&next_resp).as_deref(), Some("CCP_123"));
+        assert_eq!(find_reply_params(&next_resp, "UgxABC").as_deref(), Some("CRP_456"));
+        assert_eq!(find_reply_params(&next_resp, "OTHER"), None);
     }
 }

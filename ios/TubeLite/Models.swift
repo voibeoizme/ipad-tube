@@ -23,6 +23,8 @@ struct Video: Codable, Equatable {
     var subscribers: Double?
     /// Mốc ảnh bìa DeArrow (giây)
     var dearrowTime: Double?
+    /// Token gửi phản hồi "Không quan tâm" (nếu có).
+    var feedbackToken: String?
 
     var isChannel: Bool { return kind == "channel" }
     var isPlaylist: Bool { return kind == "playlist" }
@@ -54,6 +56,7 @@ struct Video: Codable, Equatable {
         thumb = d["thumb"] as? String
         if count == nil, let t = d["countText"] as? String, let n = Double(t.filter { $0.isNumber }.prefix(6)) { count = n }
         subscribers = (d["subscribers"] as? NSNumber)?.doubleValue
+        feedbackToken = d["feedbackToken"] as? String
     }
 
     static func list(_ any: Any?) -> [Video] {

@@ -415,4 +415,21 @@ enum Icons {
             }
         }
     }
+
+    static func pip() -> UIImage {
+        return draw(26) { _ in
+            let outer = UIBezierPath(roundedRect: CGRect(x: 3, y: 5, width: 20, height: 16), cornerRadius: 2.5)
+            outer.lineWidth = 1.8; outer.stroke()
+            UIBezierPath(roundedRect: CGRect(x: 12, y: 12, width: 8.5, height: 6.5), cornerRadius: 1.5).fill()
+        }
+    }
+
+    static func send() -> UIImage {
+        return draw(24) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 3, y: 4)); p.addLine(to: CGPoint(x: 21, y: 12))
+            p.addLine(to: CGPoint(x: 3, y: 20)); p.addLine(to: CGPoint(x: 7, y: 12)); p.close()
+            p.fill()
+        }
+    }
 }

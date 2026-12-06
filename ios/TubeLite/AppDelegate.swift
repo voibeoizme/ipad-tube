@@ -23,33 +23,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// Dựng lại toàn bộ giao diện (sau khi đổi sáng/tối hoặc màu nhấn).
     func rebuild(selectedTab: Int) {
+        RootController.shared?.closeWatch()
         Theme.applyAppearance()
-        let tabs = UITabBarController()
-        tabs.viewControllers = [
-            nav(HomeController(), title: "Trang chủ", icon: Icons.home()),
-            nav(SubsFeedController(), title: "Kênh đăng ký", icon: Icons.people()),
-            nav(LibraryController(), title: "Bạn", icon: Icons.library()),
-        ]
-        tabs.selectedIndex = min(max(selectedTab, 0), tabs.viewControllers!.count - 1)
+        let root = RootController(selectedTab: selectedTab)
         window?.backgroundColor = Theme.bg
         window?.tintColor = Theme.accent
-        window?.rootViewController = tabs
+        window?.rootViewController = root
     }
 
     /// Đăng nhập / đăng xuất: dựng lại giao diện để trang chủ có (hoặc bỏ) mục của tài khoản.
     @objc private func accountChanged() {
-        let tab = (window?.rootViewController as? UITabBarController)?.selectedIndex ?? 0
+        let tab = RootController.shared?.tabs.selectedIndex ?? 0
         rebuild(selectedTab: tab)
-        if Account.shared.signedIn, let tabs = window?.rootViewController as? UITabBarController {
-            tabs.selectedIndex = 0
+        if Account.shared.signedIn {
+            RootController.shared?.tabs.selectedIndex = 0
         }
-    }
-
-    private func nav(_ vc: UIViewController, title: String, icon: UIImage) -> UINavigationController {
-        vc.title = title
-        let n = DarkNav(rootViewController: vc)
-        n.tabBarItem = UITabBarItem(title: title, image: icon, selectedImage: nil)
-        return n
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {

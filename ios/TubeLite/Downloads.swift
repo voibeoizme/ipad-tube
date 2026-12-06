@@ -295,31 +295,134 @@ final class TranscriptController: UIViewController {
     }
 }
 
-// MARK: - Trò chuyện trực tiếp (chỉ đọc)
+// MARK: - Trò chuyện trực tiếp (đọc và gửi tin nhắn)
 
-final class LiveChatController: UITableViewController {
+final class LiveChatController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
     private let videoId: String
+    private let tableView = UITableView(frame: .zero, style: .plain)
+    private let inputBar = UIView()
+    private let inputLine = UIView()
+    private let field = UITextField()
+    private let sendButton = UIButton(type: .system)
     private var messages: [[String: Any]] = []
     private var cont = ""
+    private var sendParams: String?
     private var timer: Timer?
     private var stopped = false
+    private var sending = false
+    private var keyboardHeight: CGFloat = 0
 
     init(id: String) {
         videoId = id
-        super.init(style: .plain)
+        super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        stopped = true
+        timer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Trò chuyện trực tiếp"
+        view.backgroundColor = Theme.bg
         tableView.backgroundColor = Theme.bg
         tableView.separatorStyle = .none
         tableView.estimatedRowHeight = 44
         tableView.rowHeight = UITableView.automaticDimension
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.keyboardDismissMode = .interactive
+        view.addSubview(tableView)
+
+        inputBar.backgroundColor = Theme.bar
+        inputLine.backgroundColor = Theme.line
+        inputBar.addSubview(inputLine)
+        field.backgroundColor = Theme.card
+        field.textColor = Theme.text
+        field.font = UIFont.systemFont(ofSize: 15)
+        field.layer.cornerRadius = 18
+        field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        field.leftViewMode = .always
+        field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        field.rightViewMode = .always
+        field.returnKeyType = .send
+        field.delegate = self
+        sendButton.setImage(Icons.send(), for: .normal)
+        sendButton.tintColor = Theme.accent
+        sendButton.addTarget(self, action: #selector(sendTap), for: .touchUpInside)
+        inputBar.addSubview(field)
+        inputBar.addSubview(sendButton)
+        view.addSubview(inputBar)
+        updateInputState()
+
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)),
+                                               name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Đóng", style: .done, target: self, action: #selector(close))
         fetch()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let b = view.bounds
+        let bottom = max(view.safeAreaInsets.bottom, keyboardHeight)
+        let barH: CGFloat = 54
+        let barY = b.height - bottom - barH
+        tableView.frame = CGRect(x: 0, y: 0, width: b.width, height: max(0, barY))
+        inputBar.frame = CGRect(x: 0, y: barY, width: b.width, height: barH + bottom)
+        inputLine.frame = CGRect(x: 0, y: 0, width: b.width, height: 1 / UIScreen.main.scale)
+        sendButton.frame = CGRect(x: b.width - 52, y: 7, width: 40, height: 40)
+        field.frame = CGRect(x: 12, y: 9, width: max(0, sendButton.frame.minX - 20), height: 36)
+    }
+
+    @objc private func keyboardChanged(_ n: Notification) {
+        guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let local = view.convert(end, from: nil)
+        keyboardHeight = max(0, view.bounds.height - local.minY)
+        UIView.animate(withDuration: 0.25) {
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    private func updateInputState() {
+        let signed = Account.shared.signedIn
+        let canSend = signed && !(sendParams ?? "").isEmpty && !sending
+        field.isEnabled = canSend
+        sendButton.isEnabled = canSend
+        sendButton.alpha = canSend ? 1 : 0.4
+        let placeholder = !signed ? "Đăng nhập để gửi tin nhắn" : (sendParams == nil ? "Đang kết nối khung chat…" : "Nhắn tin…")
+        field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: Theme.sub])
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        sendTap()
+        return true
+    }
+
+    @objc private func sendTap() {
+        guard let params = sendParams, !params.isEmpty, Account.shared.signedIn, !sending else { return }
+        let text = (field.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        sending = true
+        updateInputState()
+        Core.shared.call("live_chat_send", ["params": params, "text": text]) { [weak self] r in
+            guard let self = self else { return }
+            self.sending = false
+            self.updateInputState()
+            switch r {
+            case .success:
+                self.field.text = ""
+                self.messages.append(["author": Account.shared.name ?? "Bạn", "role": "viewer", "text": text])
+                self.tableView.reloadData()
+                self.tableView.scrollToRow(at: IndexPath(row: self.messages.count - 1, section: 0), at: .bottom, animated: true)
+            case .failure(let e):
+                toast(self, "Không gửi được: \(e.message)")
+            }
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -338,7 +441,7 @@ final class LiveChatController: UITableViewController {
 
     private func fetch() {
         guard !stopped else { return }
-        Core.shared.call("live_chat", ["id": videoId, "cont": cont]) { [weak self] r in
+        Core.shared.call("live_chat", ["id": videoId, "cont": cont, "incognito": Account.shared.incognito]) { [weak self] r in
             guard let self = self, !self.stopped else { return }
             var wait = 5.0
             switch r {
@@ -346,6 +449,10 @@ final class LiveChatController: UITableViewController {
                 let d = v as? [String: Any] ?? [:]
                 let new = d["messages"] as? [[String: Any]] ?? []
                 wait = ((d["wait"] as? NSNumber)?.doubleValue ?? 5000) / 1000
+                if let sp = d["sendParams"] as? String, !sp.isEmpty {
+                    self.sendParams = sp
+                    self.updateInputState()
+                }
                 if let n = d["next"] as? String { self.cont = n } else { self.stopped = true }
                 if !new.isEmpty {
                     let atBottom = self.tableView.contentOffset.y + self.tableView.bounds.height >= self.tableView.contentSize.height - 80
@@ -368,9 +475,9 @@ final class LiveChatController: UITableViewController {
         }
     }
 
-    override func tableView(_ tv: UITableView, numberOfRowsInSection s: Int) -> Int { return messages.count }
+    func tableView(_ tv: UITableView, numberOfRowsInSection s: Int) -> Int { return messages.count }
 
-    override func tableView(_ tv: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+    func tableView(_ tv: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         let c = tv.dequeueReusableCell(withIdentifier: "m") ?? UITableViewCell(style: .default, reuseIdentifier: "m")
         let m = messages[ip.row]
         c.backgroundColor = Theme.bg

@@ -1,21 +1,26 @@
 import UIKit
 import AVFoundation
+import AVKit
 
 /// Trình phát riêng kiểu YouTube (thay cho bộ điều khiển mặc định của iOS):
 /// chạm để hiện/ẩn nút, chạm hai lần bên trái/phải để tua 10 giây (chạm tiếp để cộng dồn),
-/// chụm hai ngón để phóng to lấp đầy màn hình, nút toàn màn hình, phụ đề, cài đặt.
-final class PlayerView: UIView {
+/// nhấn giữ để tua nhanh 2x, vuốt lên/xuống để phóng to/thu nhỏ, PiP, AirPlay, phụ đề, cài đặt.
+final class PlayerView: UIView, UIGestureRecognizerDelegate {
     let player: AVPlayer
     private let video = VideoLayerView()
+    var playerLayer: AVPlayerLayer { return video.playerLayer }
     let poster = UIImageView()
     private let dim = UIView()
     let controls = UIView()
     let endScreen = EndScreenView()
     let upNext = UpNextView()
+    private let otherTray = OtherVideosTray()
     private let playButton = UIButton(type: .custom)
     private let prevButton = UIButton(type: .custom)
     private let nextButton = UIButton(type: .custom)
     private let fullButton = UIButton(type: .custom)
+    private let pipButton = UIButton(type: .custom)
+    private let airplay = AVRoutePickerView()
     private let ccButton = UIButton(type: .custom)
     private let gearButton = UIButton(type: .custom)
     private let timeLabel = UILabel()
@@ -65,6 +70,10 @@ final class PlayerView: UIView {
     var onNext: (() -> Void)?
     var onPrev: (() -> Void)?
     var onFullscreen: (() -> Void)?
+    var onPiP: (() -> Void)?
+    var onHoldSpeed: ((Bool) -> Void)?
+    var onSwipeUp: (() -> Void)?
+    var onSwipeDown: (() -> Void)?
     var onSettings: ((UIView) -> Void)?
     var onControlsChanged: ((Bool) -> Void)?
     var hasNext = false { didSet { nextButton.isHidden = !hasNext } }
@@ -104,11 +113,16 @@ final class PlayerView: UIView {
         dim.isUserInteractionEnabled = false
         controls.addSubview(dim)
         for (b, img) in [(playButton, Icons.pause()), (prevButton, Icons.prev()), (nextButton, Icons.next()),
-                         (fullButton, Icons.fullscreen()), (ccButton, Icons.cc()), (gearButton, Icons.gear())] {
+                         (fullButton, Icons.fullscreen()), (pipButton, Icons.pip()), (ccButton, Icons.cc()), (gearButton, Icons.gear())] {
             b.setImage(img, for: .normal)
             b.tintColor = .white
             controls.addSubview(b)
         }
+        pipButton.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
+        pipButton.addTarget(self, action: #selector(pipTap), for: .touchUpInside)
+        airplay.tintColor = .white
+        airplay.activeTintColor = Theme.accent
+        controls.addSubview(airplay)
         playButton.backgroundColor = UIColor(white: 0, alpha: 0.35)
         playButton.layer.cornerRadius = 32
         prevButton.isHidden = true
@@ -163,6 +177,7 @@ final class PlayerView: UIView {
         setActions(liked: 0, saved: false, nextThumbURL: nil)
         addSubview(endScreen)
         addSubview(controls)
+        addSubview(otherTray)
         addSubview(upNext)
 
         for l in [rippleLeft, rippleRight, zoomLabel] {
@@ -178,12 +193,48 @@ final class PlayerView: UIView {
 
         let double = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
         double.numberOfTapsRequired = 2
+        double.delegate = self
         addGestureRecognizer(double)
         let single = UITapGestureRecognizer(target: self, action: #selector(singleTap(_:)))
         single.require(toFail: double)
+        single.delegate = self
         addGestureRecognizer(single)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdSpeed(_:)))
+        hold.minimumPressDuration = 0.35
+        hold.delegate = self
+        addGestureRecognizer(hold)
+        let up = UISwipeGestureRecognizer(target: self, action: #selector(swipedUp))
+        up.direction = .up
+        up.delegate = self
+        addGestureRecognizer(up)
+        let down = UISwipeGestureRecognizer(target: self, action: #selector(swipedDown))
+        down.direction = .down
+        down.delegate = self
+        addGestureRecognizer(down)
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:))))
         updateCC()
+    }
+
+    func showOtherVideos(_ list: [Video], onPick: @escaping (Video) -> Void) {
+        hideControls()
+        otherTray.show(list) { [weak self] v in
+            self?.otherTray.hide()
+            onPick(v)
+        }
+    }
+
+    func hideOtherVideos() {
+        otherTray.hide()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var v = touch.view
+        while let cur = v, cur !== self {
+            if cur is UIControl || cur === airplay || cur === otherTray || cur === upNext { return false }
+            if cur.superview === endScreen { return false }
+            v = cur.superview
+        }
+        return true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -316,7 +367,26 @@ final class PlayerView: UIView {
     }
     @objc private func nextTap() { onNext?() }
     @objc private func fullTap() { onFullscreen?(); showControls() }
+    @objc private func pipTap() { onPiP?() }
     @objc private func gearTap() { onSettings?(gearButton); showControls(autoHide: false) }
+    @objc private func swipedUp() { onSwipeUp?() }
+    @objc private func swipedDown() { onSwipeDown?() }
+    @objc private func holdSpeed(_ g: UILongPressGestureRecognizer) {
+        switch g.state {
+        case .began:
+            onHoldSpeed?(true)
+            zoomLabel.text = "2x »"
+            setNeedsLayout()
+            layoutIfNeeded()
+            zoomLabel.layer.removeAllAnimations()
+            zoomLabel.alpha = 1
+        case .ended, .cancelled, .failed:
+            onHoldSpeed?(false)
+            UIView.animate(withDuration: 0.25) { self.zoomLabel.alpha = 0 }
+        default:
+            break
+        }
+    }
 
     // MARK: Phụ đề (từ danh sách phát HLS)
 
@@ -374,6 +444,7 @@ final class PlayerView: UIView {
         poster.frame = b
         controls.frame = b
         dim.frame = b
+        otherTray.frame = b
         upNext.frame = b
         // thẻ cuối video bám theo khung hình thật (không gồm viền đen)
         let vr = video.playerLayer.videoRect
@@ -389,12 +460,19 @@ final class PlayerView: UIView {
         timeLabel.sizeToFit()
         timeLabel.frame = CGRect(x: pad + 8, y: bottom - 22 - timeLabel.bounds.height / 2, width: timeLabel.bounds.width, height: timeLabel.bounds.height)
         let topY: CGFloat = isFullscreen ? max(safeAreaInsets.top, 16) : 4
+        let step: CGFloat = isFullscreen ? 48 : 40
         gearButton.frame = CGRect(x: b.width - 44 - pad, y: topY, width: 44, height: 44)
-        ccButton.frame = CGRect(x: gearButton.frame.minX - (isFullscreen ? 56 : 44), y: topY, width: 44, height: 44)
-        // công tắc Tự phát (tự chuyển sang video tiếp theo) luôn ở cạnh nút phụ đề, như YouTube
+        ccButton.frame = CGRect(x: gearButton.frame.minX - step, y: topY, width: 44, height: 44)
+        var leftEdge = ccButton.isHidden ? gearButton.frame.minX : ccButton.frame.minX
+        airplay.frame = CGRect(x: leftEdge - step, y: topY, width: 44, height: 44)
+        leftEdge = airplay.frame.minX
+        if !pipButton.isHidden {
+            pipButton.frame = CGRect(x: leftEdge - step, y: topY, width: 44, height: 44)
+            leftEdge = pipButton.frame.minX
+        }
+        // công tắc Tự phát (tự chuyển sang video tiếp theo) luôn ở cạnh nhóm nút phải
         let sw = autoSwitch.bounds.size
-        let ccLeft = ccButton.isHidden ? ccButton.frame.maxX : ccButton.frame.minX
-        autoSwitch.frame.origin = CGPoint(x: ccLeft - (isFullscreen ? 16 : 8) - sw.width, y: topY + (44 - sw.height) / 2)
+        autoSwitch.frame.origin = CGPoint(x: leftEdge - (isFullscreen ? 14 : 8) - sw.width, y: topY + (44 - sw.height) / 2)
         if isFullscreen {
             downButton.frame = CGRect(x: pad, y: topY, width: 44, height: 44)
             let tx = downButton.frame.maxX + 12
@@ -427,4 +505,113 @@ final class PlayerView: UIView {
 private final class VideoLayerView: UIView {
     override class var layerClass: AnyClass { return AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { return layer as! AVPlayerLayer }
+}
+
+/// Dải "Video khác" dạng thẻ ngang có ảnh bìa trong chế độ toàn màn hình.
+private final class OtherVideosTray: UIView, UIGestureRecognizerDelegate {
+    private let sheet = UIView()
+    private let titleL = UILabel()
+    private let closeB = UIButton(type: .custom)
+    private let scroll = UIScrollView()
+    private var cards: [UIControl] = []
+    private var videos: [Video] = []
+    private var onPick: ((Video) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        backgroundColor = UIColor(white: 0, alpha: 0.45)
+        let bgTap = UITapGestureRecognizer(target: self, action: #selector(hide))
+        bgTap.delegate = self
+        addGestureRecognizer(bgTap)
+
+        sheet.backgroundColor = UIColor(white: 0.08, alpha: 0.96)
+        sheet.layer.cornerRadius = 16
+        sheet.clipsToBounds = true
+        titleL.text = "Video khác"
+        titleL.font = UIFont.systemFont(ofSize: 17, weight: .bold)
+        titleL.textColor = .white
+        closeB.setImage(Icons.close(), for: .normal)
+        closeB.tintColor = .white
+        closeB.addTarget(self, action: #selector(hide), for: .touchUpInside)
+        scroll.showsHorizontalScrollIndicator = false
+        [titleL, closeB, scroll].forEach { sheet.addSubview($0) }
+        addSubview(sheet)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ list: [Video], onPick: @escaping (Video) -> Void) {
+        self.onPick = onPick
+        self.videos = Array(list.prefix(20))
+        cards.forEach { $0.removeFromSuperview() }
+        cards = videos.enumerated().map { i, v in
+            let card = UIControl()
+            card.tag = i
+            card.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
+            let img = UIImageView(frame: CGRect(x: 0, y: 0, width: 204, height: 115))
+            img.contentMode = .scaleAspectFill
+            img.clipsToBounds = true
+            img.layer.cornerRadius = 10
+            img.backgroundColor = UIColor(white: 0.18, alpha: 1)
+            img.isUserInteractionEnabled = false
+            img.setRemote(Core.shared.thumbURL(v.id))
+            let dur = PaddedLabel()
+            dur.text = v.live ? "TRỰC TIẾP" : Fmt.duration(v.duration)
+            dur.isHidden = dur.text?.isEmpty ?? true
+            dur.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            dur.textColor = .white
+            dur.backgroundColor = UIColor(white: 0, alpha: 0.8)
+            dur.layer.cornerRadius = 4
+            dur.clipsToBounds = true
+            dur.sizeToFit()
+            dur.frame.origin = CGPoint(x: 204 - dur.bounds.width - 6, y: 115 - dur.bounds.height - 6)
+            img.addSubview(dur)
+            let tl = UILabel(frame: CGRect(x: 0, y: 121, width: 204, height: 36))
+            tl.text = v.title
+            tl.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            tl.textColor = .white
+            tl.numberOfLines = 2
+            tl.isUserInteractionEnabled = false
+            let ch = UILabel(frame: CGRect(x: 0, y: 158, width: 204, height: 16))
+            ch.text = v.channel
+            ch.font = UIFont.systemFont(ofSize: 12)
+            ch.textColor = UIColor(white: 0.72, alpha: 1)
+            ch.isUserInteractionEnabled = false
+            [img, tl, ch].forEach { card.addSubview($0) }
+            scroll.addSubview(card)
+            return card
+        }
+        isHidden = false
+        setNeedsLayout()
+    }
+
+    @objc func hide() {
+        isHidden = true
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        return !sheet.frame.contains(touch.location(in: self))
+    }
+
+    @objc private func tapped(_ c: UIControl) {
+        guard c.tag < videos.count else { return }
+        onPick?(videos[c.tag])
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h: CGFloat = 242 + safeAreaInsets.bottom
+        sheet.frame = CGRect(x: 12, y: bounds.height - h - 10, width: bounds.width - 24, height: h)
+        let sw = sheet.bounds.width
+        titleL.frame = CGRect(x: 16, y: 12, width: sw - 64, height: 28)
+        closeB.frame = CGRect(x: sw - 48, y: 6, width: 40, height: 40)
+        scroll.frame = CGRect(x: 0, y: 46, width: sw, height: 184)
+        var x: CGFloat = 16
+        for c in cards {
+            c.frame = CGRect(x: x, y: 0, width: 204, height: 178)
+            x += 216
+        }
+        scroll.contentSize = CGSize(width: x + 4, height: 184)
+    }
 }

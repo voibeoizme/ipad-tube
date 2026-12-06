@@ -2,8 +2,8 @@ import UIKit
 import AVFoundation
 import AVKit
 
-/// Màn hình xem video.
-final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewDelegate {
+/// Màn hình xem video (trình phát nổi của RootController: toàn màn hình, thu nhỏ, mini-player, PiP).
+final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewDelegate, AVPictureInPictureControllerDelegate, UIGestureRecognizerDelegate {
     private var video: Video
     private var startAt: Double?
     private var resumeAt: Double = 0
@@ -12,6 +12,23 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private var queueIndex = 0
     var audioOnly = Library.shared.audioOnly
     private var loop = false
+    private var isMinimized = false
+    private var pip: AVPictureInPictureController?
+    private var holdSavedSpeed: Float?
+
+    private let topBar = UIView()
+    private let minButton = UIButton(type: .custom)
+    private let topTitle = UILabel()
+    private let topMore = UIButton(type: .custom)
+    private let topLine = UIView()
+
+    private let miniBar = UIView()
+    private let miniTitle = UILabel()
+    private let miniChannel = UILabel()
+    private let miniPlay = UIButton(type: .custom)
+    private let miniClose = UIButton(type: .custom)
+    private let miniProgress = UIView()
+    private let miniLine = UIView()
 
     private let player = AVPlayer()
     private lazy var playerView = PlayerView(player: player)
@@ -131,9 +148,75 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if let t = timeObs { player.removeTimeObserver(t) }
         if let t = fastObs { player.removeTimeObserver(t) }
         stallTimer?.invalidate()
-        playerView.upNext.stop()
+        if isViewLoaded { playerView.upNext.stop() }
         loader.cancel()
         NotificationCenter.default.removeObserver(self)
+    }
+
+    func open(_ v: Video, start: Double?, queue: [Video] = [], audioOnly: Bool = false) {
+        self.queue = queue
+        self.queueIndex = queue.firstIndex(of: v) ?? 0
+        self.audioOnly = audioOnly
+        self.holdSavedSpeed = nil
+        if isFull { toggleFull() }
+        if isViewLoaded {
+            load(v, start: start)
+        } else {
+            self.video = v
+            self.startAt = start
+        }
+    }
+
+    func setMinimized(_ on: Bool) {
+        isMinimized = on
+        if on && isFull {
+            isFull = false
+            playerView.isFullscreen = false
+            UIApplication.shared.isStatusBarHidden = false
+        }
+        playerView.hideOtherVideos()
+        playerView.controls.isHidden = on
+        playerView.isUserInteractionEnabled = !on
+        if !on {
+            segBar.isHidden = false
+            chapterLine.isHidden = chapters.isEmpty
+            overlay.isHidden = (overlayLabel.text == nil)
+            skipButton.isHidden = (askSegment == nil)
+        }
+        updateMiniBar()
+        view.setNeedsLayout()
+    }
+
+    func enqueueNext(_ v: Video) {
+        if queue.isEmpty { queue = [video] }
+        let at = min(queueIndex + 1, queue.count)
+        queue.insert(v, at: at)
+        renderInfo()
+        updateButtons()
+        updateNowPlaying(force: true)
+    }
+
+    func enqueueEnd(_ v: Video) {
+        if queue.isEmpty { queue = [video] }
+        queue.append(v)
+        renderInfo()
+        updateButtons()
+        updateNowPlaying(force: true)
+    }
+
+    func shutdown() {
+        reportProgress(stop: true)
+        saveProgress(force: true)
+        if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+        NowPlaying.shared.clear()
+        stallTimer?.invalidate()
+        stallTimer = nil
+        if isViewLoaded { playerView.upNext.stop() }
+        upNextVideo = nil
+        player.pause()
+        loader.cancel()
+        player.replaceCurrentItem(with: nil)
+        if WatchController.active === self { WatchController.active = nil }
     }
 
     // MARK: Dựng giao diện
@@ -141,9 +224,42 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Theme.bg
-        navigationItem.largeTitleDisplayMode = .never
-        extendedLayoutIncludesOpaqueBars = true
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "•••", style: .plain, target: self, action: #selector(moreMenu(_:)))
+
+        topBar.backgroundColor = Theme.bar
+        minButton.setImage(Icons.chevronDown(), for: .normal)
+        minButton.tintColor = Theme.text
+        minButton.addTarget(self, action: #selector(minimizeTap), for: .touchUpInside)
+        topTitle.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        topTitle.textColor = Theme.text
+        topMore.setImage(Icons.more(), for: .normal)
+        topMore.tintColor = Theme.text
+        topMore.addTarget(self, action: #selector(moreMenu(_:)), for: .touchUpInside)
+        topLine.backgroundColor = Theme.line
+        [minButton, topTitle, topMore, topLine].forEach { topBar.addSubview($0) }
+        view.addSubview(topBar)
+
+        miniBar.backgroundColor = Theme.card
+        miniBar.isHidden = true
+        miniTitle.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        miniTitle.textColor = Theme.text
+        miniChannel.font = UIFont.systemFont(ofSize: 12)
+        miniChannel.textColor = Theme.sub
+        miniPlay.setImage(Icons.play(), for: .normal)
+        miniPlay.tintColor = Theme.text
+        miniPlay.addTarget(self, action: #selector(miniPlayTap), for: .touchUpInside)
+        miniClose.setImage(Icons.close(), for: .normal)
+        miniClose.tintColor = Theme.sub
+        miniClose.addTarget(self, action: #selector(miniCloseTap), for: .touchUpInside)
+        miniProgress.backgroundColor = Theme.accent
+        miniLine.backgroundColor = Theme.line
+        [miniTitle, miniChannel, miniPlay, miniClose, miniProgress, miniLine].forEach { miniBar.addSubview($0) }
+        let miniTap = UITapGestureRecognizer(target: self, action: #selector(expandTap))
+        miniTap.delegate = self
+        miniBar.addGestureRecognizer(miniTap)
+        let miniSwipe = UISwipeGestureRecognizer(target: self, action: #selector(expandTap))
+        miniSwipe.direction = .up
+        miniBar.addGestureRecognizer(miniSwipe)
+        view.addSubview(miniBar)
 
         host.addSubview(playerView)
         playerView.onSeek = { [weak self] t in self?.seek(to: t, scrollTop: false) }
@@ -151,6 +267,16 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         playerView.onNext = { [weak self] in self?.playNext() }
         playerView.onPrev = { [weak self] in self?.playPrev() }
         playerView.onFullscreen = { [weak self] in self?.toggleFull() }
+        playerView.onPiP = { [weak self] in self?.togglePiP() }
+        playerView.onHoldSpeed = { [weak self] on in self?.setHoldSpeed(on) }
+        playerView.onSwipeUp = { [weak self] in
+            guard let self = self, !self.isFull, !self.isMinimized else { return }
+            self.toggleFull()
+        }
+        playerView.onSwipeDown = { [weak self] in
+            guard let self = self else { return }
+            if self.isFull { self.toggleFull() } else { RootController.shared?.minimize() }
+        }
         playerView.onSettings = { [weak self] v in self?.playerSettings(from: v) }
         playerView.onLike = { [weak self] in self?.toggleLike() }
         playerView.onDislike = { [weak self] in self?.toggleDislike() }
@@ -162,6 +288,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         playerView.onControlsChanged = { [weak self] shown in
             guard let self = self, self.isFull else { return }
             UIView.animate(withDuration: 0.2) { self.segBar.alpha = shown ? 1 : 0 }
+        }
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            pip = AVPictureInPictureController(playerLayer: playerView.playerLayer)
+            pip?.delegate = self
         }
 
         overlay.backgroundColor = UIColor(white: 0, alpha: 0.55)
@@ -323,10 +453,15 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         stack.setCustomSpacing(18, after: relatedStack)
         comments.onSeek = { [weak self] t in self?.seek(to: t) }
         comments.onLayout = { [weak self] in self?.view.setNeedsLayout() }
+        comments.onCompose = { [weak self] in self?.promptComment() }
+        comments.onReply = { [weak self] cid, author, row in self?.promptReply(commentId: cid, author: author, row: row) }
         comments.onReplies = { [weak self] r, c in
             let vc = CommentsController(replies: r, parent: c)
-            vc.onSeek = { t in self?.seek(to: t) }
-            self?.navigationController?.pushViewController(vc, animated: true)
+            vc.onSeek = { t in
+                self?.seek(to: t)
+                RootController.shared?.expand(animated: true)
+            }
+            RootController.shared?.minimizeAndPush(vc)
         }
         scroll.delegate = self
         relatedTitle.text = "Video liên quan"
@@ -369,6 +504,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                 }
                 // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
                 if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
+                self.updateMiniBar()
+                self.updateNowPlaying(force: true)
             }
         }
         stallTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.watchdog() }
@@ -378,6 +515,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         nc.addObserver(self, selector: #selector(goBackground), name: .appBackground, object: nil)
         nc.addObserver(self, selector: #selector(goForeground), name: .appForeground, object: nil)
 
+        setupNowPlaying()
         load(video, start: startAt)
     }
 
@@ -392,10 +530,37 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         let b = view.bounds
+        if isMinimized {
+            topBar.isHidden = true
+            scroll.isHidden = true
+            sideScroll.isHidden = true
+            segBar.isHidden = true
+            chapterLine.isHidden = true
+            overlay.isHidden = true
+            skipButton.isHidden = true
+            miniBar.isHidden = false
+            let vw: CGFloat = 114
+            host.frame = CGRect(x: 0, y: 0, width: vw, height: b.height)
+            layoutPlayer(host.bounds)
+            playerView.layer.cornerRadius = 0
+            miniBar.frame = CGRect(x: vw, y: 0, width: max(0, b.width - vw), height: b.height)
+            let mw = miniBar.bounds.width, mh = miniBar.bounds.height
+            miniClose.frame = CGRect(x: mw - 42, y: (mh - 40) / 2, width: 38, height: 40)
+            miniPlay.frame = CGRect(x: miniClose.frame.minX - 42, y: (mh - 40) / 2, width: 40, height: 40)
+            let tw = max(0, miniPlay.frame.minX - 16)
+            miniTitle.frame = CGRect(x: 10, y: 12, width: tw, height: 20)
+            miniChannel.frame = CGRect(x: 10, y: 34, width: tw, height: 16)
+            let frac = segBar.duration > 0 ? CGFloat(max(0, min(1, segBar.position / segBar.duration))) : 0
+            miniProgress.frame = CGRect(x: 0, y: mh - 2, width: mw * frac, height: 2)
+            miniLine.frame = CGRect(x: 0, y: 0, width: mw, height: 1 / UIScreen.main.scale)
+            return
+        }
+        miniBar.isHidden = true
         let top = view.safeAreaInsets.top
         let bottom = view.safeAreaInsets.bottom
         let barH: CGFloat = segBar.isHidden ? 0 : SegmentBar.height
         if isFull {
+            topBar.isHidden = true
             sideScroll.isHidden = true
             host.frame = b
             playerView.layer.cornerRadius = 0
@@ -409,6 +574,14 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             chapterLine.alpha = 0
             return
         }
+        topBar.isHidden = false
+        let topBarH = top + 44
+        topBar.frame = CGRect(x: 0, y: 0, width: b.width, height: topBarH)
+        minButton.frame = CGRect(x: 8, y: top, width: 44, height: 44)
+        topMore.frame = CGRect(x: b.width - 52, y: top, width: 44, height: 44)
+        topTitle.frame = CGRect(x: 56, y: top, width: max(0, b.width - 112), height: 44)
+        topLine.frame = CGRect(x: 0, y: topBarH - 1 / UIScreen.main.scale, width: b.width, height: 1 / UIScreen.main.scale)
+
         scroll.isHidden = false
         chapterLine.alpha = 1
         segBar.alpha = 1
@@ -423,10 +596,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         let sideW: CGFloat = wide ? min(400, floor(b.width * 0.36)) : 0
         let leftW = wide ? b.width - sideW - m * 3 : b.width
         var ph = round(leftW * 9 / 16)
-        if b.width > b.height { ph = min(ph, (b.height - top - bottom) * (wide ? 0.62 : 0.72)) }
+        if b.width > b.height { ph = min(ph, (b.height - topBarH - bottom) * (wide ? 0.62 : 0.72)) }
         let pw = wide ? round(min(leftW, ph * 16 / 9)) : leftW
         let chH: CGFloat = chapterLine.isHidden ? 0 : 30
-        host.frame = CGRect(x: m, y: top + (wide ? 12 : 0), width: leftW, height: ph + barH + chH)
+        host.frame = CGRect(x: m, y: topBarH + (wide ? 12 : 0), width: leftW, height: ph + barH + chH)
         layoutPlayer(CGRect(x: (leftW - pw) / 2, y: 0, width: pw, height: ph))
         playerView.layer.cornerRadius = wide ? 12 : 0
         overlay.layer.cornerRadius = playerView.layer.cornerRadius
@@ -441,7 +614,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         stack.frame = CGRect(x: 0, y: 0, width: leftW, height: sz.height)
         scroll.contentSize = CGSize(width: leftW, height: sz.height + bottom)
         if wide {
-            sideScroll.frame = CGRect(x: m * 2 + leftW, y: top, width: sideW, height: b.height - top)
+            sideScroll.frame = CGRect(x: m * 2 + leftW, y: topBarH, width: sideW, height: b.height - topBarH)
             sideScroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
             let ss = side.systemLayoutSizeFitting(CGSize(width: sideW, height: 0),
                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
@@ -485,30 +658,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        // mở một trang khác chồng lên (kênh, video khác…): dừng video này
-        if !isMovingFromParent, presentedViewController == nil, navigationController?.topViewController !== self {
-            playerView.upNext.stop()
-            upNextVideo = nil
-            playerView.endScreen.suppressed = false
-            player.pause()
-        }
         if isFull {
             isFull = false
             playerView.isFullscreen = false
-            navigationController?.setNavigationBarHidden(false, animated: animated)
-            tabBarController?.tabBar.isHidden = false
             UIApplication.shared.isStatusBarHidden = false
-        }
-        if isMovingFromParent {
-            reportProgress(stop: true)
-            saveProgress(force: true)
-            playerView.upNext.stop()
-            upNextVideo = nil
-            playerView.endScreen.suppressed = false
-            player.pause()
-            loader.cancel()
-            stallTimer?.invalidate()
-            player.replaceCurrentItem(with: nil)
         }
     }
 
@@ -523,7 +676,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         disliked = false
         lastPos = 0
         title = v.title
+        topTitle.text = v.title
         playerView.title = v.title
+        playerView.hideOtherVideos()
         details = [:]
         related = []
         chapters = []
@@ -537,6 +692,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         upNextVideo = nil
         pausedSince = nil
         resumedAfterLongPause = nil
+        holdSavedSpeed = nil
         playerView.upNext.stop()
         playerView.endScreen.suppressed = false
         playerView.endScreen.set([])
@@ -557,6 +713,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         poster.setRemote(Core.shared.thumbURL(v.id, hq: true))
         renderInfo()
         updateButtons()
+        updateMiniBar()
+        updateNowPlaying(force: true)
         scroll.setContentOffset(.zero, animated: false)
         sideScroll.setContentOffset(.zero, animated: false)
         loadDetails()
@@ -604,11 +762,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         case "video":
             switchTo(Video(id: c.target, title: c.title))
         case "channel":
-            player.pause()
-            navigationController?.pushViewController(ChannelController(id: c.target, name: c.title.isEmpty ? nil : c.title), animated: true)
+            RootController.shared?.minimizeAndPush(ChannelController(id: c.target, name: c.title.isEmpty ? nil : c.title))
         default:
-            player.pause()
-            navigationController?.pushViewController(PlaylistController(id: c.target, name: c.title.isEmpty ? nil : c.title), animated: true)
+            RootController.shared?.minimizeAndPush(PlaylistController(id: c.target, name: c.title.isEmpty ? nil : c.title))
         }
     }
 
@@ -643,9 +799,14 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                 }
             }
             self.details = d
-            self.comments.reset(count: (d["commentCount"] as? NSNumber)?.doubleValue,
+            self.comments.reset(videoId: id, count: (d["commentCount"] as? NSNumber)?.doubleValue,
                                 top: d["topComments"] as? Int, latest: d["latestComments"] as? Int)
-            if let t = d["title"] as? String, !t.isEmpty { self.video.title = t; self.title = t }
+            if let t = d["title"] as? String, !t.isEmpty {
+                self.video.title = t
+                self.title = t
+                self.topTitle.text = t
+                self.playerView.title = t
+            }
             if let c = d["channel"] as? String { self.video.channel = c }
             if let c = d["channelId"] as? String {
                 self.video.channelId = c
@@ -664,10 +825,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             }
             self.segBar.chapters = self.chapters.map { $0.t }
             self.segBar.chapterTitles = self.chapters.map { $0.title }
-            self.chapterLine.isHidden = self.chapters.isEmpty
+            if !self.isMinimized { self.chapterLine.isHidden = self.chapters.isEmpty }
             self.view.setNeedsLayout()
             self.renderInfo()
             self.updateButtons()
+            self.updateMiniBar()
+            self.updateNowPlaying(force: true)
         }
     }
 
@@ -804,7 +967,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     @objc private func openChannel() {
         guard let id = video.channelId, !id.isEmpty else { return }
-        navigationController?.pushViewController(ChannelController(id: id, name: video.channel), animated: true)
+        RootController.shared?.minimizeAndPush(ChannelController(id: id, name: video.channel))
     }
 
     @objc private func toggleSub() {
@@ -868,18 +1031,13 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         scroll.setContentOffset(CGPoint(x: 0, y: y), animated: true)
     }
 
-    /// "Video khác" ở chế độ toàn màn hình: chọn nhanh một video đề xuất.
+    /// "Video khác" ở chế độ toàn màn hình: dải thẻ ngang có ảnh bìa.
     private func otherVideos() {
         let list = (queueIndex + 1 < queue.count ? Array(queue[(queueIndex + 1)...]) : []) + related
         guard !list.isEmpty else { return }
-        let a = UIAlertController(title: "Video khác", message: nil, preferredStyle: .actionSheet)
-        for v in list.prefix(10) {
-            a.addAction(UIAlertAction(title: v.title, style: .default) { [weak self] _ in self?.switchTo(v) })
+        playerView.showOtherVideos(list) { [weak self] v in
+            self?.switchTo(v)
         }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        a.popoverPresentationController?.sourceView = playerView
-        a.popoverPresentationController?.sourceRect = CGRect(x: playerView.bounds.maxX - 120, y: playerView.bounds.maxY - 60, width: 100, height: 40)
-        present(a, animated: true, completion: nil)
     }
 
     @objc private func toggleLike() {
@@ -899,6 +1057,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     }
 
     @objc private func toggleLater() {
+        if Account.shared.signedIn {
+            let src: UIView = isFull ? playerView : laterButton
+            PlaylistPicker.show(for: video, from: self, source: src)
+            return
+        }
         Library.shared.toggleLater(video)
         updateButtons()
     }
@@ -922,8 +1085,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     @objc private func openComments() {
         guard let top = details["topComments"] as? Int else { return }
         let c = CommentsController(top: top, latest: details["latestComments"] as? Int)
-        c.onSeek = { [weak self] t in self?.seek(to: t) }
-        navigationController?.pushViewController(c, animated: true)
+        c.onSeek = { [weak self] t in
+            self?.seek(to: t)
+            RootController.shared?.expand(animated: true)
+        }
+        RootController.shared?.minimizeAndPush(c)
     }
 
     @objc private func showChapters() {
@@ -964,7 +1130,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         })
         a.addAction(UIAlertAction(title: "Bản chép lời (.txt / .srt)", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            self.navigationController?.pushViewController(TranscriptController(id: self.video.id, title: self.video.title), animated: true)
+            RootController.shared?.minimizeAndPush(TranscriptController(id: self.video.id, title: self.video.title))
         })
         if video.live {
             a.addAction(UIAlertAction(title: "Trò chuyện trực tiếp", style: .default) { [weak self] _ in self?.openChat() })
@@ -1000,6 +1166,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         _ = scrollTop // video cố định ở trên: không cần cuộn về đầu
         segBar.position = t
         playerView.update(time: t, duration: segBar.duration)
+        if isMinimized { updateMiniBar() }
+        updateNowPlaying()
     }
 
     // MARK: Trình phát riêng
@@ -1038,14 +1206,141 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private func toggleFull() {
         isFull.toggle()
         playerView.isFullscreen = isFull
-        navigationController?.setNavigationBarHidden(isFull, animated: true)
-        tabBarController?.tabBar.isHidden = isFull
+        playerView.hideOtherVideos()
         UIApplication.shared.isStatusBarHidden = isFull
         if !isFull { segBar.alpha = 1 }
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
         }
+    }
+
+    @objc private func minimizeTap() { RootController.shared?.minimize() }
+    @objc private func expandTap() { RootController.shared?.expand() }
+    @objc private func miniPlayTap() { togglePlay() }
+    @objc private func miniCloseTap() { RootController.shared?.closeWatch() }
+
+    private func togglePiP() {
+        guard let pip = pip else { return }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else {
+            pip.startPictureInPicture()
+        }
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        RootController.shared?.expand(animated: true)
+        completionHandler(true)
+    }
+
+    private func setHoldSpeed(_ on: Bool) {
+        if on {
+            guard holdSavedSpeed == nil else { return }
+            holdSavedSpeed = speed
+            speed = 2.0
+            if player.rate > 0 { player.rate = 2.0 }
+        } else if let saved = holdSavedSpeed {
+            holdSavedSpeed = nil
+            speed = saved
+            if player.rate > 0 { player.rate = saved }
+        }
+    }
+
+    private func updateMiniBar() {
+        miniTitle.text = video.title.isEmpty ? "Đang tải…" : video.title
+        miniChannel.text = video.channel ?? ""
+        let playing = player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        miniPlay.setImage(playing ? Icons.pause() : Icons.play(), for: .normal)
+        let frac = segBar.duration > 0 ? CGFloat(max(0, min(1, segBar.position / segBar.duration))) : 0
+        miniProgress.frame = CGRect(x: 0, y: miniBar.bounds.height - 2, width: miniBar.bounds.width * frac, height: 2)
+    }
+
+    private func setupNowPlaying() {
+        let np = NowPlaying.shared
+        np.onPlay = { [weak self] in
+            guard let self = self else { return }
+            if self.player.currentItem != nil { self.player.playImmediately(atRate: self.speed) }
+        }
+        np.onPause = { [weak self] in self?.player.pause() }
+        np.onToggle = { [weak self] in self?.togglePlay() }
+        np.onNext = { [weak self] in self?.playNext() }
+        np.onPrev = { [weak self] in self?.playPrev() }
+        np.onSeek = { [weak self] t in self?.seek(to: t, scrollTop: false) }
+        np.onSkip = { [weak self] dt in
+            guard let self = self else { return }
+            let cur = self.player.currentTime().seconds
+            let base = cur.isFinite ? cur : 0
+            let dur = self.segBar.duration
+            var target = max(0, base + dt)
+            if dur > 0 { target = min(target, dur - 0.5) }
+            self.seek(to: target, scrollTop: false)
+        }
+    }
+
+    private func updateNowPlaying(force: Bool = false) {
+        let t = player.currentTime().seconds
+        let elapsed = t.isFinite ? t : lastPos
+        let hasNext = queueIndex + 1 < queue.count || !related.isEmpty
+        let hasPrev = queueIndex > 0
+        NowPlaying.shared.update(video: video, elapsed: elapsed, duration: segBar.duration,
+                                 rate: Double(player.rate), hasNext: hasNext, hasPrev: hasPrev, force: force)
+    }
+
+    private func promptComment() {
+        guard Account.shared.signedIn else { toast(self, "Đăng nhập để bình luận"); return }
+        let a = UIAlertController(title: "Bình luận mới", message: nil, preferredStyle: .alert)
+        a.addTextField { tf in
+            tf.placeholder = "Viết bình luận…"
+            tf.autocapitalizationType = .sentences
+        }
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))
+        a.addAction(UIAlertAction(title: "Gửi", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let text = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            let id = self.video.id
+            Core.shared.call("comment_post", ["id": id, "text": text]) { [weak self] r in
+                guard let self = self, self.video.id == id else { return }
+                switch r {
+                case .success:
+                    self.comments.prependLocalComment(text: text)
+                    toast(self, "Đã gửi bình luận")
+                case .failure(let e):
+                    toast(self, "Không gửi được: \(e.message)")
+                }
+            }
+        })
+        present(a, animated: true)
+    }
+
+    private func promptReply(commentId: String, author: String, row: CommentView) {
+        guard Account.shared.signedIn else { toast(self, "Đăng nhập để trả lời bình luận"); return }
+        let title = author.isEmpty ? "Trả lời bình luận" : "Trả lời \(author)"
+        let a = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+        a.addTextField { tf in
+            tf.placeholder = "Viết câu trả lời…"
+            tf.autocapitalizationType = .sentences
+        }
+        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))
+        a.addAction(UIAlertAction(title: "Gửi", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let text = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            let vid = self.video.id
+            Core.shared.call("comment_reply", ["videoId": vid, "commentId": commentId, "text": text]) { [weak self] r in
+                guard let self = self, self.video.id == vid else { return }
+                switch r {
+                case .success:
+                    row.appendLocalReply(text: text)
+                    toast(self, "Đã gửi trả lời")
+                case .failure(let e):
+                    toast(self, "Không trả lời được: \(e.message)")
+                }
+            }
+        })
+        present(a, animated: true)
     }
 
 
@@ -1080,8 +1375,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     // MARK: Phát
 
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        return !(touch.view is UIControl)
+    }
+
     private func setOverlay(_ text: String?, busy: Bool = true, retry: Bool = false) {
-        overlay.isHidden = text == nil
+        overlay.isHidden = isMinimized || (text == nil)
         // lúc chỉ đang tải: vẫn bấm được thanh tua, nút dừng của trình phát
         overlay.isUserInteractionEnabled = retry
         overlayLabel.text = text
@@ -1124,6 +1423,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         playerView.hasPrev = queueIndex > 0
         playerView.hasNext = queueIndex + 1 < queue.count || !related.isEmpty
         playerView.showControls()
+        updateMiniBar()
+        updateNowPlaying(force: true)
         if Account.shared.signedIn, !Library.shared.pauseHistory, reportedId != video.id {
             reportedId = video.id
             let t = player.currentTime().seconds
@@ -1156,6 +1457,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
         playerView.update(time: t, duration: segBar.duration)
+        if isMinimized { updateMiniBar() }
+        updateNowPlaying()
         if let r = player.currentItem?.loadedTimeRanges.last?.timeRangeValue {
             segBar.buffered = (r.start + r.duration).seconds
         }
@@ -1304,8 +1607,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             next = r
         }
         guard let v = next, viewIfLoaded?.window != nil || UIApplication.shared.applicationState == .background else { return }
-        // chạy nền: phát luôn; đang xem: đếm ngược như YouTube để còn kịp huỷ
-        if UIApplication.shared.applicationState == .background {
+        // chạy nền hoặc đang thu nhỏ mini-player: phát luôn; đang mở: đếm ngược như YouTube để còn kịp huỷ
+        if isMinimized || UIApplication.shared.applicationState == .background {
             upNextVideo = v
             playUpNext()
             return
@@ -1329,8 +1632,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     @objc private func goBackground() {
         saveProgress(force: true)
-        // Tách trình phát khỏi màn hình để iOS cho phát tiếp phần tiếng khi khoá máy.
-        if Library.shared.backgroundAudio && player.rate > 0 { playerView.attached = false }
+        // Tách trình phát khỏi màn hình để iOS cho phát tiếp phần tiếng khi khoá máy (trừ khi đang PiP).
+        if Library.shared.backgroundAudio && player.rate > 0 && pip?.isPictureInPictureActive != true {
+            playerView.attached = false
+        }
     }
 
     @objc private func goForeground() {

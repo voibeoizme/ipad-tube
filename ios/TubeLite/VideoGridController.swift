@@ -228,7 +228,7 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
     }
 
     func openVideo(_ v: Video, start: Double? = nil, queue: [Video] = []) {
-        navigationController?.pushViewController(WatchController(video: v, start: start, queue: queue), animated: true)
+        RootController.shared?.openVideo(v, start: start, queue: queue)
     }
 
     @objc func longPress(_ g: UILongPressGestureRecognizer) {
@@ -244,9 +244,23 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
         let a = UIAlertController(title: v.title, message: nil, preferredStyle: .actionSheet)
         let lib = Library.shared
         if v.isVideo {
+            a.addAction(UIAlertAction(title: "Phát tiếp theo", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                RootController.shared?.enqueueNext(v, from: self)
+            })
+            a.addAction(UIAlertAction(title: "Thêm vào hàng chờ", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                RootController.shared?.enqueueEnd(v, from: self)
+            })
             a.addAction(UIAlertAction(title: lib.isLater(v.id) ? "Bỏ khỏi Xem sau" : "Thêm vào Xem sau", style: .default) { _ in
                 lib.toggleLater(v)
             })
+            if Account.shared.signedIn {
+                a.addAction(UIAlertAction(title: "Lưu vào playlist…", style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    PlaylistPicker.show(for: v, from: self, source: source)
+                })
+            }
             if !v.live && Downloads.shared.entry(v.id) == nil && !Downloads.shared.isActive(v.id) {
                 a.addAction(UIAlertAction(title: "Tải xuống", style: .default) { [weak self] _ in
                     guard let self = self else { return }
@@ -254,10 +268,15 @@ class VideoGridController: UIViewController, UICollectionViewDataSource, UIColle
                 })
             }
             a.addAction(UIAlertAction(title: "Xem từ đầu", style: .default) { [weak self] _ in self?.openVideo(v, start: 0) })
-            a.addAction(UIAlertAction(title: "Chỉ nghe tiếng", style: .default) { [weak self] _ in
-                let w = WatchController(video: v, start: nil, queue: [])
-                w.audioOnly = true
-                self?.navigationController?.pushViewController(w, animated: true)
+            a.addAction(UIAlertAction(title: "Chỉ nghe tiếng", style: .default) { _ in
+                RootController.shared?.openVideo(v, start: nil, queue: [], audioOnly: true)
+            })
+            a.addAction(UIAlertAction(title: "Không quan tâm", style: .destructive) { [weak self] _ in
+                lib.dismiss(v)
+                guard let self = self else { return }
+                self.items.removeAll { $0.id == v.id }
+                self.collection.reloadData()
+                toast(self, "Đã ẩn video này")
             })
         }
         let cid = v.isChannel ? v.id : (v.channelId ?? "")
