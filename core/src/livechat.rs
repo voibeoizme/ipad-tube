@@ -4,7 +4,7 @@
 //! Lần đầu (`cont` rỗng) lấy mã từ trang xem (`next`), các lần sau gửi mã `next`
 //! mà lần trước trả về, đợi `timeoutMs` giữa hai lần.
 
-use crate::account::{auth_ios_call, best_thumb, find, signed_in, text};
+use crate::account::{best_thumb, find, signed_in, text, tv_call};
 use crate::web::call;
 use crate::Core;
 use anyhow::{anyhow, bail, Result};
@@ -15,7 +15,7 @@ static CHAT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 async fn chat_call(core: &Core, endpoint: &str, body: Value, incognito: bool) -> Result<Value> {
     if !incognito && signed_in(core) {
-        if let Ok(r) = auth_ios_call(core, endpoint, body.clone()).await {
+        if let Ok(r) = tv_call(core, endpoint, body.clone()).await {
             return Ok(r);
         }
     }
@@ -117,6 +117,6 @@ pub async fn send(core: &Core, params: &str, text: &str) -> Result<Value> {
         "clientMessageId": client_msg_id,
         "richMessage": { "textSegments": [{ "text": text }] }
     });
-    auth_ios_call(core, "live_chat/send_message", body).await?;
+    tv_call(core, "live_chat/send_message", body).await?;
     Ok(json!({ "ok": true }))
 }
