@@ -145,17 +145,20 @@ async fn lookup_avatar(core: &Core, id: &str) -> Result<Option<String>> {
             .to_string()
     };
     let r = call(core, "browse", json!({ "browseId": browse_id })).await?;
-    Ok(r
-        .pointer("/metadata/channelMetadataRenderer/avatar")
+    Ok(extract_avatar(&r))
+}
+
+fn extract_avatar(r: &Value) -> Option<String> {
+    r.pointer("/metadata/channelMetadataRenderer/avatar")
         .and_then(best_thumb)
         .or_else(|| {
-            find(&r, "pageHeaderViewModel")
+            find(r, "pageHeaderViewModel")
                 .and_then(|h| find(h, "avatarViewModel"))
                 .and_then(|a| a.get("image"))
                 .and_then(best_thumb)
         })
         .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u })
-        .map(|u| small_avatar(&u)))
+        .map(|u| small_avatar(&u))
 }
 
 /// Kênh thật sự đã đăng video (giao diện TV đôi khi ghi tên nghệ sĩ của bài hát).
@@ -414,65 +417,253 @@ fn parse_owner(r: &Value) -> Value {
 fn parse_related(r: &Value) -> Vec<Value> {
     let mut list = Vec::new();
     crate::account::find_all(r, "lockupViewModel", &mut list);
-    let mut out = Vec::new();
-    for l in list {
-        if l.get("contentType").and_then(Value::as_str) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
-            continue;
-        }
-        let Some(vid) = l.get("contentId").and_then(Value::as_str) else { continue };
-        let md = l.pointer("/metadata/lockupMetadataViewModel");
-        let title = md.and_then(|m| m.pointer("/title/content")).and_then(Value::as_str).unwrap_or_default();
-        let rows: Vec<Vec<String>> = md
-            .and_then(|m| m.pointer("/metadata/contentMetadataViewModel/metadataRows"))
-            .and_then(Value::as_array)
-            .map(|rows| {
-                rows.iter()
-                    .map(|row| {
-                        row.get("metadataParts")
-                            .and_then(Value::as_array)
-                            .map(|ps| {
-                                ps.iter()
-                                    .filter_map(|p| p.pointer("/text/content").and_then(Value::as_str))
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let channel = rows.first().map(|r| r.join(" và "));
-        let (views, date) = match rows.get(1) {
-            Some(r) => (r.first().cloned(), r.get(1).cloned()),
-            None => (None, None),
-        };
-        let mut badges = Vec::new();
-        if let Some(img) = l.get("contentImage") {
-            crate::account::find_all(img, "thumbnailBadgeViewModel", &mut badges);
-        }
-        let badge = badges.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).next().unwrap_or("");
-        let duration = parse_clock(badge);
-        let live = badge.to_lowercase().contains("trực tiếp") || badge.to_lowercase().contains("live");
-        let avatar = md
-            .and_then(|m| crate::account::find(m, "avatarViewModel"))
-            .and_then(|a| a.pointer("/image/sources/0/url"))
-            .and_then(Value::as_str);
-        // channelId (nếu có link)
-        let channel_id = md
-            .and_then(|m| crate::account::find(m, "browseEndpoint"))
-            .and_then(|b| b.get("browseId"))
-            .and_then(Value::as_str)
-            .filter(|b| b.starts_with("UC"));
-        // "12 N lượt xem" hoặc "12 N": giữ chữ, thêm "lượt xem" nếu thiếu
-        let views = views.map(|v| if v.contains("xem") || v.contains("view") { v } else { format!("{v} lượt xem") });
-        out.push(json!({
-            "type": "video", "id": vid, "title": title, "channel": channel, "channelId": channel_id,
-            "viewsText": views, "dateText": date, "duration": duration, "live": live, "avatar": avatar,
-            "members": crate::account::is_members_only(l),
-        }));
+    list.into_iter().filter_map(|l| parse_lockup_video(l, None, None, None)).collect()
+}
+
+fn parse_lockup_video(
+    l: &Value,
+    def_channel: Option<&str>,
+    def_channel_id: Option<&str>,
+    def_avatar: Option<&str>,
+) -> Option<Value> {
+    if l.get("contentType").and_then(Value::as_str) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
+        return None;
     }
-    out
+    let vid = l.get("contentId").and_then(Value::as_str)?;
+    let md = l.pointer("/metadata/lockupMetadataViewModel");
+    let title = md.and_then(|m| m.pointer("/title/content")).and_then(Value::as_str).unwrap_or_default();
+    let rows: Vec<Vec<String>> = md
+        .and_then(|m| m.pointer("/metadata/contentMetadataViewModel/metadataRows"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    row.get("metadataParts")
+                        .and_then(Value::as_array)
+                        .map(|ps| {
+                            ps.iter()
+                                .filter_map(|p| p.pointer("/text/content").and_then(Value::as_str))
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Trang xem có 2 dòng: [tên kênh], [lượt xem, thời gian].
+    // Tab Video/Trực tiếp của kênh chỉ có 1 dòng: [lượt xem, thời gian].
+    let (channel, views, date) = if rows.len() >= 2 {
+        (Some(rows[0].join(" và ")), rows[1].first().cloned(), rows[1].get(1).cloned())
+    } else if let Some(r) = rows.first() {
+        let (v, d) = if r.len() >= 2 {
+            (Some(r[0].clone()), Some(r[1].clone()))
+        } else if let Some(only) = r.first() {
+            let low = only.to_lowercase();
+            if low.contains("xem") || low.contains("view") {
+                (Some(only.clone()), None)
+            } else {
+                (None, Some(only.clone()))
+            }
+        } else {
+            (None, None)
+        };
+        (None, v, d)
+    } else {
+        (None, None, None)
+    };
+    let channel = channel.filter(|s| !s.is_empty()).or_else(|| def_channel.filter(|s| !s.is_empty()).map(str::to_string));
+    let mut badges = Vec::new();
+    if let Some(img) = l.get("contentImage") {
+        crate::account::find_all(img, "thumbnailBadgeViewModel", &mut badges);
+    }
+    let badge = badges.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).next().unwrap_or("");
+    let duration = parse_clock(badge);
+    let badge_low = badge.to_lowercase();
+    let views_low = views.as_deref().unwrap_or("").to_lowercase();
+    let live = badge_low.contains("trực tiếp")
+        || badge_low.contains("live")
+        || views_low.contains("đang xem")
+        || views_low.contains("watching");
+    let avatar = md
+        .and_then(|m| find(m, "avatarViewModel"))
+        .and_then(|a| a.pointer("/image/sources/0/url"))
+        .and_then(Value::as_str)
+        .or(def_avatar);
+    let channel_id = md
+        .and_then(|m| find(m, "browseEndpoint"))
+        .and_then(|b| b.get("browseId"))
+        .and_then(Value::as_str)
+        .filter(|b| b.starts_with("UC"))
+        .or(def_channel_id);
+    // "12 N lượt xem" hoặc "12 N": giữ chữ, thêm "lượt xem" nếu thiếu
+    let views = views.map(|v| {
+        let l = v.to_lowercase();
+        if l.contains("xem") || l.contains("view") { v } else { format!("{v} lượt xem") }
+    });
+    Some(json!({
+        "type": "video", "id": vid, "title": title, "channel": channel, "channelId": channel_id,
+        "viewsText": views, "dateText": date, "duration": duration, "live": live, "avatar": avatar,
+        "members": crate::account::is_members_only(l),
+    }))
+}
+
+fn parse_legacy_channel_video(
+    v: &Value,
+    def_channel: &str,
+    def_channel_id: &str,
+    def_avatar: Option<&str>,
+) -> Option<Value> {
+    let vid = v.get("videoId").and_then(Value::as_str)?;
+    let title = v.get("title").map(crate::account::text).unwrap_or_default();
+    let dur = v
+        .get("lengthText")
+        .map(crate::account::text)
+        .or_else(|| {
+            let mut ov = Vec::new();
+            crate::account::find_all(v, "thumbnailOverlayTimeStatusRenderer", &mut ov);
+            ov.first().and_then(|o| o.get("text")).map(crate::account::text)
+        })
+        .unwrap_or_default();
+    let duration = parse_clock(&dur);
+    let views = v
+        .get("shortViewCountText")
+        .or_else(|| v.get("viewCountText"))
+        .map(crate::account::text)
+        .filter(|s| !s.is_empty());
+    let date = v.get("publishedTimeText").map(crate::account::text).filter(|s| !s.is_empty());
+    let dur_low = dur.to_lowercase();
+    let views_low = views.as_deref().unwrap_or("").to_lowercase();
+    let live = dur_low.contains("trực tiếp")
+        || dur_low.contains("live")
+        || views_low.contains("đang xem")
+        || views_low.contains("watching");
+    Some(json!({
+        "type": "video",
+        "id": vid,
+        "title": title,
+        "channel": (!def_channel.is_empty()).then_some(def_channel),
+        "channelId": (!def_channel_id.is_empty()).then_some(def_channel_id),
+        "viewsText": views,
+        "dateText": date,
+        "duration": duration,
+        "live": live,
+        "avatar": def_avatar,
+        "members": crate::account::is_members_only(v),
+    }))
+}
+
+pub fn parse_channel_page(
+    r: &Value,
+    def_channel: &str,
+    def_channel_id: &str,
+    def_avatar: Option<&str>,
+) -> (Vec<Value>, Option<String>) {
+    let ch = (!def_channel.is_empty()).then_some(def_channel);
+    let cid = (!def_channel_id.is_empty()).then_some(def_channel_id);
+    let mut lockups = Vec::new();
+    crate::account::find_all(r, "lockupViewModel", &mut lockups);
+    let mut seen = std::collections::HashSet::new();
+    let mut items: Vec<Value> = lockups
+        .into_iter()
+        .filter_map(|l| parse_lockup_video(l, ch, cid, def_avatar))
+        .filter(|v| seen.insert(v["id"].as_str().unwrap_or("").to_string()))
+        .collect();
+    if items.is_empty() {
+        for key in ["videoRenderer", "gridVideoRenderer"] {
+            let mut list = Vec::new();
+            crate::account::find_all(r, key, &mut list);
+            for v in list {
+                if let Some(it) = parse_legacy_channel_video(v, def_channel, def_channel_id, def_avatar) {
+                    if seen.insert(it["id"].as_str().unwrap_or("").to_string()) {
+                        items.push(it);
+                    }
+                }
+            }
+        }
+    }
+    let mut conts = Vec::new();
+    crate::account::find_all(r, "continuationItemRenderer", &mut conts);
+    let next = conts.into_iter().find_map(|c| {
+        find(c, "continuationCommand")
+            .and_then(|cmd| cmd.get("token"))
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    });
+    (items, next)
+}
+
+/// Đọc tab Video hoặc Trực tiếp của kênh thẳng từ WEB `browse` để giữ nguyên
+/// thời gian đăng ("10 ngày trước") và lượt xem ("22 N lượt xem") trong `lockupViewModel`.
+pub async fn channel_tab(core: &Core, id: &str, tab: &str) -> Result<(Value, Option<String>)> {
+    let params = if tab == "live" { "EgdzdHJlYW1z8gYECgJ6AA==" } else { "EgZ2aWRlb3PyBgQKAjoA" };
+    let r = call(core, "browse", json!({ "browseId": id, "params": params })).await?;
+    let name = r
+        .pointer("/metadata/channelMetadataRenderer/title")
+        .and_then(Value::as_str)
+        .or_else(|| find(&r, "pageHeaderViewModel").and_then(|h| h.pointer("/title/dynamicTextViewModel/text/content")).and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string();
+    let handle = r
+        .pointer("/metadata/channelMetadataRenderer/vanityChannelUrl")
+        .and_then(Value::as_str)
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|s| s.starts_with('@'))
+        .map(str::to_string);
+    let description = r.pointer("/metadata/channelMetadataRenderer/description").and_then(Value::as_str).map(str::to_string);
+    let avatar = extract_avatar(&r);
+    if let Some(ref a) = avatar {
+        with_cache(core, |s| s.avatars.insert(id.to_string(), a.clone()));
+        mark_dirty(core);
+    }
+    let banner = find(&r, "pageHeaderViewModel")
+        .and_then(|h| h.pointer("/banner/imageBannerViewModel/image"))
+        .and_then(best_thumb)
+        .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u });
+    let subscribers = extract_subs(r.get("header").unwrap_or(&r));
+    let mut tabs = Vec::new();
+    crate::account::find_all(&r, "tabRenderer", &mut tabs);
+    let mut has_shorts = false;
+    let mut has_live = false;
+    for t in tabs {
+        if let Some(u) = t.pointer("/endpoint/commandMetadata/webCommandMetadata/url").and_then(Value::as_str) {
+            if u.ends_with("/shorts") {
+                has_shorts = true;
+            } else if u.ends_with("/streams") {
+                has_live = true;
+            }
+        }
+    }
+    let (items, next_tok) = parse_channel_page(&r, &name, id, avatar.as_deref());
+    Ok((
+        json!({
+            "id": id,
+            "name": name,
+            "handle": handle,
+            "subscribers": subscribers,
+            "videoCount": Value::Null,
+            "avatar": avatar,
+            "banner": banner,
+            "description": description,
+            "hasShorts": has_shorts,
+            "hasLive": has_live,
+            "items": items,
+        }),
+        next_tok,
+    ))
+}
+
+pub async fn channel_more(
+    core: &Core,
+    token: &str,
+    channel: &str,
+    channel_id: &str,
+    avatar: Option<&str>,
+) -> Result<(Vec<Value>, Option<String>)> {
+    let r = call(core, "browse", json!({ "continuation": token })).await?;
+    Ok(parse_channel_page(&r, channel, channel_id, avatar))
 }
 
 /// "1:20:42" -> 4842
@@ -492,20 +683,24 @@ fn parse_clock(s: &str) -> Option<u64> {
 /// rustypipe đọc nhầm phần số video khi YouTube đổi thứ tự dòng.
 pub async fn channel_subs(core: &Core, id: &str) -> Result<Option<u64>> {
     let r = call(core, "browse", json!({ "browseId": id })).await?;
+    Ok(extract_subs(&r))
+}
+
+fn extract_subs(r: &Value) -> Option<u64> {
     let mut parts = Vec::new();
-    crate::account::find_all(&r, "metadataParts", &mut parts);
+    crate::account::find_all(r, "metadataParts", &mut parts);
     for ps in parts {
         for p in ps.as_array().into_iter().flatten() {
             if let Some(t) = p.pointer("/text/content").and_then(Value::as_str) {
                 if t.contains("đăng ký") || t.to_lowercase().contains("subscriber") {
                     if let Some(n) = parse_vi_count(t) {
-                        return Ok(Some(n));
+                        return Some(n);
                     }
                 }
             }
         }
     }
-    Ok(None)
+    None
 }
 
 /// "504 N người đăng ký" -> 504000, "1,23 Tr" -> 1230000, "2,1 T" -> 2,1 tỷ.
@@ -601,5 +796,62 @@ mod tests {
         assert_eq!(o["channelId"], "UCabcdefghijklmnopqrstuv");
         assert_eq!(o["subscribers"], 336_000);
         assert_eq!(o["avatar"], "https://yt3.ggpht.com/a=s176-c-k");
+    }
+
+    #[test]
+    fn channel_lockup_videos_and_continuation() {
+        let r = serde_json::json!({
+            "header": {
+                "feedFilterChipBarRenderer": {
+                    "contents": [
+                        {"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": "SORT_CHIP_TOK"}}}}
+                    ]
+                }
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{"tabRenderer": {"selected": true, "content": {"richGridRenderer": {"contents": [
+                        {"richItemRenderer": {"content": {"lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentId": "vid11111111",
+                            "contentImage": {"collectionThumbnailViewModel": {}},
+                            "metadata": {"lockupMetadataViewModel": {
+                                "title": {"content": "Video kênh mới"},
+                                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                                    {"metadataParts": [
+                                        {"text": {"content": "22\u{00a0}N lượt xem"}},
+                                        {"text": {"content": "10 ngày trước"}}
+                                    ]}
+                                ]}}
+                            }}
+                        }}}},
+                        {"richItemRenderer": {"content": {"lockupViewModel": {
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "contentId": "vid22222222",
+                            "metadata": {"lockupMetadataViewModel": {
+                                "title": {"content": "Livestream cũ"},
+                                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                                    {"metadataParts": [
+                                        {"text": {"content": "56\u{00a0}N lượt xem"}},
+                                        {"text": {"content": "Phát trực tiếp 3 năm trước"}}
+                                    ]}
+                                ]}}
+                            }}
+                        }}}},
+                        {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "PAGE2_TOK"}}}}
+                    ]}}}}]
+                }
+            }
+        });
+        let (items, next) = super::parse_channel_page(&r, "Rick Astley", "UCuAXFkgsw1L7xaCfnd5JJOw", Some("https://yt3/a.jpg"));
+        assert_eq!(next.as_deref(), Some("PAGE2_TOK"));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], "vid11111111");
+        assert_eq!(items[0]["channel"], "Rick Astley");
+        assert_eq!(items[0]["channelId"], "UCuAXFkgsw1L7xaCfnd5JJOw");
+        assert_eq!(items[0]["avatar"], "https://yt3/a.jpg");
+        assert_eq!(items[0]["viewsText"], "22\u{00a0}N lượt xem");
+        assert_eq!(items[0]["dateText"], "10 ngày trước");
+        assert_eq!(items[1]["dateText"], "Phát trực tiếp 3 năm trước");
     }
 }

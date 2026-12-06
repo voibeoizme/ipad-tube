@@ -23,6 +23,13 @@ pub enum Pager {
     Comments(Paginator<Comment>),
     /// Mã "trang tiếp" của API client TV (dữ liệu tài khoản).
     Tv(String),
+    /// Mã "trang tiếp" của tab Video / Trực tiếp trên trang kênh (client WEB).
+    WebChannel {
+        token: String,
+        channel: String,
+        channel_id: String,
+        avatar: Option<String>,
+    },
 }
 
 impl Pager {
@@ -32,6 +39,7 @@ impl Pager {
             Pager::Items(p) => p.is_exhausted(),
             Pager::Comments(p) => p.is_exhausted(),
             Pager::Tv(t) => t.is_empty(),
+            Pager::WebChannel { token, .. } => token.is_empty(),
         }
     }
 }
@@ -315,6 +323,13 @@ async fn more(core: &Arc<Core>, id: u64) -> Result<Value> {
             let (items, next) = crate::account::more(core, &t).await?;
             (items, next.filter(|n| *n != t).map(Pager::Tv))
         }
+        Pager::WebChannel { token, channel, channel_id, avatar } => {
+            let (items, next) = crate::web::channel_more(core, &token, &channel, &channel_id, avatar.as_deref()).await?;
+            let pager = next
+                .filter(|n| *n != token)
+                .map(|n| Pager::WebChannel { token: n, channel, channel_id, avatar });
+            (items, pager)
+        }
     };
     let mut map = core.pagers.lock().unwrap();
     let keep = matches!(&next, Some(n) if !n.exhausted()) && !items.is_empty();
@@ -414,6 +429,19 @@ async fn resolve_channel(core: &Arc<Core>, id: &str) -> Result<String> {
 async fn channel(core: &Arc<Core>, id: &str, tab: &str) -> Result<Value> {
     let id = resolve_channel(core, id).await?;
     let q = core.rp.query();
+    if tab != "playlists" && tab != "shorts" {
+        match crate::web::channel_tab(core, &id, tab).await {
+            Ok((mut res, next_tok)) => {
+                let channel = res["name"].as_str().unwrap_or_default().to_string();
+                let avatar = res["avatar"].as_str().map(str::to_string);
+                res["pager"] = json!(next_tok.and_then(|token| {
+                    store_pager(core, Pager::WebChannel { token, channel, channel_id: id.clone(), avatar })
+                }));
+                return Ok(res);
+            }
+            Err(e) => crate::tlog!("[kênh] web channel_tab lỗi ({e:#}), dùng rustypipe"),
+        }
+    }
     if tab == "playlists" {
         let c = q.channel_playlists(&id).await?;
         let items: Vec<Value> = c
