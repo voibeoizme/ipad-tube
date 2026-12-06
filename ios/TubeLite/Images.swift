@@ -668,8 +668,8 @@ enum Icons {
             let p = UIBezierPath()
             p.move(to: CGPoint(x: 8, y: 13.5))
             p.addCurve(to: CGPoint(x: 2, y: 6), controlPoint1: CGPoint(x: 4, y: 10.8), controlPoint2: CGPoint(x: 2, y: 8.5))
-            p.addArc(center: CGPoint(x: 5, y: 5.5), radius: 3, startAngle: .pi, endAngle: 0, clockwise: true)
-            p.addArc(center: CGPoint(x: 11, y: 5.5), radius: 3, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addArc(withCenter: CGPoint(x: 5, y: 5.5), radius: 3, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addArc(withCenter: CGPoint(x: 11, y: 5.5), radius: 3, startAngle: .pi, endAngle: 0, clockwise: true)
             p.addCurve(to: CGPoint(x: 8, y: 13.5), controlPoint1: CGPoint(x: 14, y: 8.5), controlPoint2: CGPoint(x: 12, y: 10.8))
             p.close()
             if filled { p.fill() } else { p.lineWidth = 1.5; p.stroke() }
