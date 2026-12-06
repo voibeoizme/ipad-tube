@@ -13,11 +13,14 @@ final class ImageLoader {
     private var waiting: [URL: [(UIImage?) -> Void]] = [:]
     private let lock = NSLock()
     private let decodeQueue = DispatchQueue(label: "tube.decode", qos: .userInitiated, attributes: .concurrent)
+    private let decodeGate = DispatchSemaphore(value: 2)
 
     init() {
-        cache.countLimit = 400
-        cache.totalCostLimit = 60 << 20
-        let urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 150 << 20, diskPath: "thumbs")
+        cache.countLimit = 180
+        cache.totalCostLimit = 28 << 20
+        let urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 150 << 20, diskPath: "thumbs")
+        NotificationCenter.default.addObserver(self, selector: #selector(clearMemory),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         func make(_ conns: Int) -> URLSession {
             let cfg = URLSessionConfiguration.default
             cfg.urlCache = urlCache
@@ -60,7 +63,9 @@ final class ImageLoader {
                 return
             }
             self.decodeQueue.async {
+                self.decodeGate.wait()
                 let img = ImageLoader.decode(data)
+                self.decodeGate.signal()
                 if let img = img {
                     let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
                     self.cache.setObject(img, forKey: url as NSURL, cost: cost)
@@ -68,6 +73,10 @@ final class ImageLoader {
                 self.finish(url, img)
             }
         }.resume()
+    }
+
+    @objc private func clearMemory() {
+        cache.removeAllObjects()
     }
 
     private func finish(_ url: URL, _ img: UIImage?) {

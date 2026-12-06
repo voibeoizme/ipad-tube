@@ -628,9 +628,17 @@ async fn hls_master(State(core): S, Path(id): Path<String>, Query(qq): Query<QQ>
     let mut text = None;
     let mut src = String::new();
     for attempt in 0..2 {
-        let m = crate::hlsclient::manifest(&core, &id, attempt > 0).await?;
-        src = m.url.clone();
-        match playlist_text(&core, &src, Some(m.ua)).await {
+        let refresh = attempt > 0;
+        let (url, ua_str) = match crate::hlsclient::manifest(&core, &id, refresh).await {
+            Ok(m) => (m.url, Some(m.ua.to_string())),
+            std::result::Result::Err(e) => {
+                let Ok(p) = api::player(&core, &id, refresh).await else { return std::result::Result::Err(e.into()) };
+                let Some(u) = p.hls_manifest_url.clone() else { return std::result::Result::Err(e.into()) };
+                (u, Some(ua(&core, &p)))
+            }
+        };
+        src = url;
+        match playlist_text(&core, &src, ua_str.as_deref()).await {
             Ok(t) => {
                 text = Some(t);
                 break;
@@ -678,8 +686,8 @@ async fn hls_seg(State(core): S, Path(id): Path<String>, Query(q): Query<UQ>, h:
     let ctype = hd.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("video/mp4").to_string();
     let crange = hd.get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).map(String::from);
     let upstream_partial = first.status().as_u16() == 206;
-    let Some(len) = len else {
-        // không biết độ dài: chuyển thẳng
+    let Some(len) = len.filter(|n| *n > 0) else {
+        // không biết độ dài hoặc đoạn rỗng: chuyển thẳng
         return Ok(pass(first, None, "max-age=3600"));
     };
     if range.is_some() && !upstream_partial {

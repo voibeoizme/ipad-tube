@@ -9,7 +9,26 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: cargo-linux-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml') }}
+          restore-keys: cargo-linux-
+      - name: Kiểm thử lõi Rust
+        working-directory: core
+        run: cargo test --lib
+
   ipa:
+    needs: test
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -27,7 +46,6 @@ jobs:
 
       - name: Rust cho iOS
         run: |
-          rustup update stable
           rustup target add aarch64-apple-ios
           rustc --version
 
@@ -40,10 +58,6 @@ jobs:
           key: cargo-ios-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml') }}
           restore-keys: cargo-ios-
 
-      - name: Kiểm thử lõi Rust (trên macOS)
-        working-directory: core
-        run: cargo test --lib --release
-
       - name: Build lõi Rust (aarch64-apple-ios)
         working-directory: core
         run: |
@@ -53,7 +67,7 @@ jobs:
       - name: Tạo project Xcode
         working-directory: ios
         run: |
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           xcodegen generate
 
       - name: Build app

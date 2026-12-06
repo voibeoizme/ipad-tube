@@ -84,6 +84,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
                 arg_str(a, "mode"),
                 a["refresh"].as_bool().unwrap_or(false),
                 a["audio"].as_bool().unwrap_or(false),
+                a["incognito"].as_bool().unwrap_or(false),
             )
             .await
         }
@@ -750,6 +751,10 @@ fn merge_watch(o: &mut Value, w: crate::web::Watch) {
 
 /// Lấy (và giữ tạm) thông tin luồng phát của video.
 pub async fn player(core: &Arc<Core>, id: &str, refresh: bool) -> Result<Arc<VideoPlayer>> {
+    player_with(core, id, refresh, false).await
+}
+
+pub async fn player_with(core: &Arc<Core>, id: &str, refresh: bool, incognito: bool) -> Result<Arc<VideoPlayer>> {
     let now = time::OffsetDateTime::now_utc();
     if let Some((p, at)) = core.players.lock().await.get(id) {
         // Vừa lấy lại cách đây vài giây (một yêu cầu khác đã làm mới): dùng luôn.
@@ -769,7 +774,7 @@ pub async fn player(core: &Arc<Core>, id: &str, refresh: bool) -> Result<Arc<Vid
             return Ok(p.clone());
         }
     }
-    let p = Arc::new(fetch_player(core, id).await?);
+    let p = Arc::new(fetch_player(core, id, incognito).await?);
     let mut map = core.players.lock().await;
     map.retain(|_, v| v.0.valid_until > now);
     map.insert(id.to_string(), (p.clone(), std::time::Instant::now()));
@@ -779,9 +784,8 @@ pub async fn player(core: &Arc<Core>, id: &str, refresh: bool) -> Result<Arc<Vid
 }
 
 /// Giống Stream Tube: client ẩn danh (iOS, có HLS sẵn) trước. Nếu bị chặn và đã đăng
-/// nhập thì dùng client TV bằng tài khoản; cuối cùng là thứ tự mặc định của rustypipe
-/// (tự thử lại bằng tài khoản khi YouTube đòi đăng nhập).
-async fn fetch_player(core: &Arc<Core>, id: &str) -> Result<VideoPlayer> {
+/// nhập (không ở chế độ Ẩn danh) thì dùng client TV bằng tài khoản; cuối cùng là thứ tự mặc định của rustypipe.
+async fn fetch_player(core: &Arc<Core>, id: &str, incognito: bool) -> Result<VideoPlayer> {
     use rustypipe::client::ClientType;
     let q = core.rp.query();
     let first = match q.player_from_clients(id, &[ClientType::Ios]).await {
@@ -789,7 +793,7 @@ async fn fetch_player(core: &Arc<Core>, id: &str) -> Result<VideoPlayer> {
         Err(e) => e,
     };
     crate::tlog!("[tubecore] client iOS lỗi: {first}");
-    if account::signed_in(core) {
+    if !incognito && account::signed_in(core) {
         match q.clone().authenticated().player_from_clients(id, &[ClientType::Tv]).await {
             Ok(p) => return Ok(p),
             Err(e) => crate::tlog!("[tubecore] client TV (tài khoản) lỗi: {e}"),
@@ -831,7 +835,7 @@ pub fn best_audio(p: &VideoPlayer) -> Option<u32> {
         .map(|a| a.itag)
 }
 
-async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, audio: bool) -> Result<Value> {
+async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, audio: bool, incognito: bool) -> Result<Value> {
     if id.len() != 11 {
         bail!("Mã video không hợp lệ");
     }
@@ -840,7 +844,7 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, aud
     if let Err(e) = &hls {
         crate::tlog!("[play] không lấy được HLS: {e:#}");
     }
-    let p = match player(core, id, refresh).await {
+    let p = match player_with(core, id, refresh, incognito).await {
         Ok(p) => p,
         Err(e) => {
             let Ok(m) = hls else { return Err(e) };

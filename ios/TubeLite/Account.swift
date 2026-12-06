@@ -110,6 +110,7 @@ final class LoginController: UIViewController {
     private let openButton = UIButton(type: .system)
     private let copyButton = UIButton(type: .system)
     private let newButton = UIButton(type: .system)
+    private let incognitoButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .whiteLarge)
     private var url: URL?
     private var code = ""
@@ -165,7 +166,11 @@ final class LoginController: UIViewController {
         spinner.hidesWhenStopped = true
         let row = UIStackView(arrangedSubviews: [copyButton, newButton])
         row.spacing = 28
-        [info, spinner, codeLabel, openButton, row, status].forEach { stack.addArrangedSubview($0) }
+        incognitoButton.setTitle("Bật Ẩn danh (không lưu lịch sử)", for: .normal)
+        incognitoButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        incognitoButton.setTitleColor(Theme.sub, for: .normal)
+        incognitoButton.addTarget(self, action: #selector(enableIncognito), for: .touchUpInside)
+        [info, spinner, codeLabel, openButton, row, incognitoButton, status].forEach { stack.addArrangedSubview($0) }
         stack.setCustomSpacing(26, after: info)
         start()
     }
@@ -252,6 +257,11 @@ final class LoginController: UIViewController {
     @objc private func copyCode() {
         UIPasteboard.general.string = code
         toast(self, "Đã sao chép mã \(code)")
+    }
+
+    @objc private func enableIncognito() {
+        Account.shared.setIncognito(true)
+        navigationController?.popViewController(animated: true)
     }
 }
 

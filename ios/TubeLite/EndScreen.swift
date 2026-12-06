@@ -59,7 +59,8 @@ final class EndScreenView: UIView {
             img.tag = 100
             b.addSubview(img)
             if c.kind != "channel" {
-                let l = UILabel()
+                let l = PaddedLabel()
+                l.inset = UIEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
                 l.text = c.title
                 l.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
                 l.textColor = .white
@@ -99,10 +100,9 @@ final class EndScreenView: UIView {
             b.frame = CGRect(x: c.left * w, y: c.top * h, width: bw, height: bh)
             b.layer.cornerRadius = c.kind == "channel" ? bw / 2 : 4
             b.viewWithTag(100)?.frame = b.bounds
-            if let l = b.viewWithTag(101) as? UILabel {
-                let lh = min(bh, l.sizeThatFits(CGSize(width: bw - 8, height: bh)).height + 6)
+            if let l = b.viewWithTag(101) as? PaddedLabel {
+                let lh = min(bh, l.sizeThatFits(CGSize(width: max(0, bw - 12), height: bh)).height)
                 l.frame = CGRect(x: 0, y: 0, width: bw, height: lh)
-                l.layoutMargins = UIEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
             }
         }
     }
@@ -166,6 +166,8 @@ final class UpNextView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit { timer?.invalidate() }
 
     var isCounting: Bool { return timer != nil }
 

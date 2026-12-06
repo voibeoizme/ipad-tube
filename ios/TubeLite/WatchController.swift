@@ -120,6 +120,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private func yieldPlayback() {
         saveProgress(force: true)
         reportProgress(stop: true)
+        playerView.upNext.stop()
+        upNextVideo = nil
+        playerView.endScreen.suppressed = false
         player.pause()
         loader.cancel()
     }
@@ -128,6 +131,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if let t = timeObs { player.removeTimeObserver(t) }
         if let t = fastObs { player.removeTimeObserver(t) }
         stallTimer?.invalidate()
+        playerView.upNext.stop()
         loader.cancel()
         NotificationCenter.default.removeObserver(self)
     }
@@ -260,7 +264,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         NotificationCenter.default.addObserver(self, selector: #selector(applyVolume), name: .volumeSettingChanged, object: nil)
         playerView.endScreen.onOpen = { [weak self] c in self?.openEndCard(c) }
         playerView.upNext.onPlay = { [weak self] in self?.playUpNext() }
-        playerView.upNext.onCancel = { [weak self] in self?.upNextVideo = nil }
+        playerView.upNext.onCancel = { [weak self] in
+            self?.upNextVideo = nil
+            self?.playerView.endScreen.suppressed = false
+        }
         qualityButton.addTarget(self, action: #selector(chooseQuality), for: .touchUpInside)
         speedButton.addTarget(self, action: #selector(chooseSpeed), for: .touchUpInside)
         audioButton.addTarget(self, action: #selector(toggleAudio), for: .touchUpInside)
@@ -333,6 +340,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             self?.rememberPosition()
             self?.setOverlay("Đang nối lại…")
         }
+        loader.preferFreshRecovery = { [weak self] in
+            guard let self = self, self.isAfterLongPause else { return false }
+            self.resumedAfterLongPause = nil
+            return true
+        }
         timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
             self?.saveProgress(force: false)
             self?.reportProgress(stop: false)
@@ -340,21 +352,24 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         fastObs = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.4, preferredTimescale: 10), queue: .main) { [weak self] t in
             self?.tick(t.seconds)
         }
-        rateObs = player.observe(\.rate, options: [.new]) { [weak self] p, _ in
-            guard let self = self else { return }
-            // chỉ một video phát cùng lúc: trang này phát thì trang khác dừng
-            if p.rate > 0 { self.claimPlayback() }
-            if p.rate == 0 {
-                if self.pausedSince == nil { self.pausedSince = Date() }
-            } else {
-                if let since = self.pausedSince, Date().timeIntervalSince(since) >= 600 {
-                    self.resumedAfterLongPause = Date()
-                    Core.shared.log("phát lại sau khi dừng \(Int(Date().timeIntervalSince(since) / 60)) phút")
+        rateObs = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let p = self.player
+                // chỉ một video phát cùng lúc: trang này phát thì trang khác dừng
+                if p.rate > 0 { self.claimPlayback() }
+                if p.rate == 0 {
+                    if self.pausedSince == nil { self.pausedSince = Date() }
+                } else {
+                    if let since = self.pausedSince, Date().timeIntervalSince(since) >= 600 {
+                        self.resumedAfterLongPause = Date()
+                        Core.shared.log("phát lại sau khi dừng \(Int(Date().timeIntervalSince(since) / 60)) phút")
+                    }
+                    self.pausedSince = nil
                 }
-                self.pausedSince = nil
+                // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
+                if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
             }
-            // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
-            if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
         }
         stallTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.watchdog() }
         let nc = NotificationCenter.default
@@ -472,6 +487,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         super.viewWillDisappear(animated)
         // mở một trang khác chồng lên (kênh, video khác…): dừng video này
         if !isMovingFromParent, presentedViewController == nil, navigationController?.topViewController !== self {
+            playerView.upNext.stop()
+            upNextVideo = nil
+            playerView.endScreen.suppressed = false
             player.pause()
         }
         if isFull {
@@ -484,6 +502,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if isMovingFromParent {
             reportProgress(stop: true)
             saveProgress(force: true)
+            playerView.upNext.stop()
+            upNextVideo = nil
+            playerView.endScreen.suppressed = false
             player.pause()
             loader.cancel()
             stallTimer?.invalidate()
@@ -517,6 +538,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         pausedSince = nil
         resumedAfterLongPause = nil
         playerView.upNext.stop()
+        playerView.endScreen.suppressed = false
         playerView.endScreen.set([])
         skipButton.isHidden = true
         segBar.segments = []
@@ -593,6 +615,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private func playUpNext() {
         guard let v = upNextVideo else { return }
         upNextVideo = nil
+        playerView.endScreen.suppressed = false
         if let i = queue.firstIndex(of: v) { queueIndex = i }
         load(v, start: 0)
     }
@@ -1128,6 +1151,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if playerView.upNext.isCounting, player.rate > 0 {
             playerView.upNext.stop()
             upNextVideo = nil
+            playerView.endScreen.suppressed = false
         }
         if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
@@ -1231,6 +1255,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         return end
     }
 
+    private var isAfterLongPause: Bool {
+        return resumedAfterLongPause.map { Date().timeIntervalSince($0) < 90 } ?? false
+    }
+
     /// Mỗi giây. Khi video chờ tải: nếu dữ liệu vẫn về (phần đã tải dài thêm) thì cứ đợi,
     /// kể cả lúc vừa tua tới chỗ chưa tải. Chỉ khi 30 giây không nhận thêm gì mới nạp lại,
     /// và nạp lại đúng chỗ đang xem.
@@ -1246,7 +1274,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             lastBuffered = end
             stalled += 1
             if stalled == 3 { setOverlay("Đang tải…") }
-            let afterLongPause = resumedAfterLongPause.map { Date().timeIntervalSince($0) < 90 } ?? false
+            let afterLongPause = isAfterLongPause
             if stallSeconds >= (afterLongPause ? 6 : 30) {
                 resumedAfterLongPause = nil
                 stalled = 0
@@ -1283,6 +1311,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             return
         }
         upNextVideo = v
+        playerView.endScreen.suppressed = true
         playerView.upNext.start(v)
     }
 

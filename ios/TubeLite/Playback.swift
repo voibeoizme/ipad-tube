@@ -14,6 +14,8 @@ final class StreamLoader {
     var onMidwayFail: (() -> Void)?
     /// Kết quả của "play" (chất lượng, thời lượng, phụ đề…)
     var onInfo: (([String: Any]) -> Void)?
+    /// Có vừa phát lại sau khi dừng lâu hay không (để lấy link mới ngay khi lỗi).
+    var preferFreshRecovery: (() -> Bool)?
 
     private(set) var sources: [[String: Any]] = []
     private var index = 0
@@ -37,7 +39,7 @@ final class StreamLoader {
     func load(id: String, quality: Int, audio: Bool) {
         refreshed = false
         reloads = 0
-        args = ["id": id, "q": quality, "mode": Library.shared.mode, "audio": audio]
+        args = ["id": id, "q": quality, "mode": Library.shared.mode, "audio": audio, "incognito": Account.shared.incognito]
         request(refresh: false)
     }
 
@@ -133,7 +135,7 @@ final class StreamLoader {
     func loadLocal(id: String, quality: Int, audio: Bool, item: AVPlayerItem) {
         refreshed = false
         reloads = 0
-        args = ["id": id, "q": quality, "mode": Library.shared.mode, "audio": audio]
+        args = ["id": id, "q": quality, "mode": Library.shared.mode, "audio": audio, "incognito": Account.shared.incognito]
         token += 1
         sources = []
         index = 0
@@ -159,7 +161,7 @@ final class StreamLoader {
                     if wasReady {
                         // đã phát được rồi mới hỏng: nạp lại cùng nguồn tại chỗ đang xem
                         self.onMidwayFail?()
-                        self.recover()
+                        self.recover(fresh: self.preferFreshRecovery?() ?? false)
                     } else {
                         self.next()
                     }

@@ -218,14 +218,82 @@ pub async fn fix_owners(core: &Core, items: &mut [Value]) {
     });
 }
 
-// ---------- Thẻ cuối video, âm lượng (WEB player) ----------
+// ---------- Thẻ cuối video, âm lượng (IOS player, dự phòng WEB) ----------
+
+async fn ios_player(core: &Core, id: &str) -> Result<Value> {
+    let body = json!({
+        "videoId": id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": {
+            "client": {
+                "clientName": "IOS",
+                "clientVersion": crate::hlsclient::IOS_VERSION,
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "vi",
+                "gl": "VN"
+            }
+        }
+    });
+    let rb = core
+        .http
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("User-Agent", crate::hlsclient::IOS_UA)
+        .header("X-YouTube-Client-Name", "5")
+        .header("X-YouTube-Client-Version", crate::hlsclient::IOS_VERSION)
+        .header("Origin", "https://www.youtube.com")
+        .timeout(Duration::from_secs(15))
+        .json(&body);
+    let r = crate::send_retry(rb).await?;
+    let status = r.status();
+    if !status.is_success() {
+        anyhow::bail!("YouTube (ios/player) trả về {status}");
+    }
+    let v: Value = r.json().await?;
+    let st = v.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("");
+    if !st.is_empty() && st != "OK" {
+        let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or(st);
+        anyhow::bail!("YouTube (ios/player): {reason}");
+    }
+    Ok(v)
+}
+
+fn parse_loudness(r: &Value) -> Option<f64> {
+    if let Some(db) = r.pointer("/playerConfig/audioConfig/loudnessDb").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+        return Some(db);
+    }
+    if let Some(db) = r
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().filter_map(|f| f.get("loudnessDb").and_then(Value::as_f64)).find(|v| v.is_finite()))
+    {
+        return Some(db);
+    }
+    let ac = r.pointer("/playerConfig/audioConfig")?;
+    let abs = ac
+        .get("trackAbsoluteLoudnessLkfs")
+        .and_then(Value::as_f64)
+        .or_else(|| ac.get("perceptualLoudnessDb").and_then(Value::as_f64))
+        .filter(|v| v.is_finite())?;
+    let target = ac.get("loudnessTargetLkfs").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(-14.0);
+    Some(abs - target)
+}
 
 /// {"loudnessDb": số?, "endscreen": [...]}: như Stream Tube 1.0.5 (streams.rs:
-/// parse_endscreen, loudness_db). Các khung toạ độ tính theo tỉ lệ khung video (0..1).
+/// parse_endscreen, loudness_db). Dùng client IOS (client WEB trả UNPLAYABLE khi thiếu chữ ký).
 pub async fn player_extras(core: &Core, id: &str) -> Result<Value> {
-    let r = call(core, "player", json!({ "videoId": id, "contentCheckOk": true, "racyCheckOk": true })).await?;
+    let r = match ios_player(core, id).await {
+        Ok(v) => v,
+        Err(e) => {
+            crate::tlog!("[web] player_extras ios lỗi ({e:#}), thử web");
+            call(core, "player", json!({ "videoId": id, "contentCheckOk": true, "racyCheckOk": true })).await?
+        }
+    };
     Ok(json!({
-        "loudnessDb": r.pointer("/playerConfig/audioConfig/loudnessDb").and_then(Value::as_f64),
+        "loudnessDb": parse_loudness(&r),
         "endscreen": parse_endscreen(&r),
     }))
 }
@@ -247,9 +315,23 @@ fn parse_endscreen(r: &Value) -> Vec<Value> {
         if width <= 0.0 || end <= start {
             continue;
         }
+        let style = el.get("style").and_then(Value::as_str).unwrap_or("");
         let ep = el.get("endpoint");
         let s = |p: &str| ep.and_then(|e| e.pointer(p)).and_then(Value::as_str);
-        let (kind, target) = if let Some(v) = s("/watchEndpoint/videoId") {
+        let (kind, target) = if style == "PLAYLIST" {
+            if let Some(p) = s("/watchEndpoint/playlistId").or_else(|| s("/watchPlaylistEndpoint/playlistId")) {
+                ("playlist", p)
+            } else if let Some(b) = s("/browseEndpoint/browseId") {
+                match b.strip_prefix("VL") {
+                    Some(p) => ("playlist", p),
+                    None => ("channel", b),
+                }
+            } else if let Some(v) = s("/watchEndpoint/videoId") {
+                ("video", v)
+            } else {
+                continue;
+            }
+        } else if let Some(v) = s("/watchEndpoint/videoId") {
             ("video", v)
         } else if let Some(p) = s("/watchPlaylistEndpoint/playlistId") {
             ("playlist", p)
@@ -269,7 +351,7 @@ fn parse_endscreen(r: &Value) -> Vec<Value> {
             .and_then(Value::as_str)
             .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.to_string() });
         out.push(json!({
-            "style": el.get("style").and_then(Value::as_str).unwrap_or(""),
+            "style": style,
             "title": el.get("title").map(crate::account::text).unwrap_or_default(),
             "image": image,
             "left": f("left"), "top": f("top"), "width": width,
@@ -480,14 +562,31 @@ mod tests {
               "endpoint": {"watchEndpoint": {"videoId": "abcdefghijk"}}}},
             {"endscreenElementRenderer": {"style": "CHANNEL", "left": 0.6, "top": 0.2, "width": 0.1,
               "startMs": "100000", "endMs": "120000", "endpoint": {"browseEndpoint": {"browseId": "UCx"}}}},
+            {"endscreenElementRenderer": {"style": "PLAYLIST", "left": 0.1, "top": 0.5, "width": 0.3,
+              "startMs": "100000", "endMs": "120000", "endpoint": {"watchEndpoint": {"videoId": "abcdefghijk", "playlistId": "PL12345"}}}},
             {"endscreenElementRenderer": {"width": 0.0, "startMs": "1", "endMs": "2"}}
         ]}}, "playerConfig": {"audioConfig": {"loudnessDb": 7.5}}});
         let e = super::parse_endscreen(&r);
-        assert_eq!(e.len(), 2);
+        assert_eq!(e.len(), 3);
         assert_eq!(e[0]["kind"], "video");
         assert_eq!(e[0]["target"], "abcdefghijk");
         assert_eq!(e[0]["start"], 100.0);
         assert_eq!(e[1]["kind"], "channel");
+        assert_eq!(e[2]["kind"], "playlist");
+        assert_eq!(e[2]["target"], "PL12345");
+    }
+
+    #[test]
+    fn loudness_parses() {
+        let w = serde_json::json!({"playerConfig": {"audioConfig": {"loudnessDb": 4.2}}});
+        assert_eq!(super::parse_loudness(&w), Some(4.2));
+        let ios_fmt = serde_json::json!({
+            "playerConfig": {"audioConfig": {"trackAbsoluteLoudnessLkfs": -13.0, "loudnessTargetLkfs": -14.0}},
+            "streamingData": {"adaptiveFormats": [{"itag": 137}, {"itag": 140, "loudnessDb": 0.99}]}
+        });
+        assert_eq!(super::parse_loudness(&ios_fmt), Some(0.99));
+        let ios_cfg = serde_json::json!({"playerConfig": {"audioConfig": {"trackAbsoluteLoudnessLkfs": -12.5, "loudnessTargetLkfs": -14.0}}});
+        assert_eq!(super::parse_loudness(&ios_cfg), Some(1.5));
     }
 
     #[test]

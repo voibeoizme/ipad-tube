@@ -16,7 +16,7 @@ const VISION_VERSION: &str = "1.02";
 pub const VISION_UA: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
-const IOS_VERSION: &str = "20.10.4";
+pub const IOS_VERSION: &str = "20.10.4";
 pub const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 /// Danh sách phát HLS của một video và User-Agent dùng để tải nó.

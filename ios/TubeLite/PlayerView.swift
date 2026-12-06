@@ -161,8 +161,8 @@ final class PlayerView: UIView {
         actionRow.isHidden = true
         controls.addSubview(actionRow)
         setActions(liked: 0, saved: false, nextThumbURL: nil)
-        addSubview(controls)
         addSubview(endScreen)
+        addSubview(controls)
         addSubview(upNext)
 
         for l in [rippleLeft, rippleRight, zoomLabel] {
