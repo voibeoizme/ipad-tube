@@ -7,7 +7,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         case theme, accent
         case quality, mode, autoplay, audioOnly, speedPerChannel, backgroundAudio, normalize
         case sponsorBlock, dearrow, ryd
-        case hideShorts, hideLive, hideWatched, blocked
+        case hideShorts, hideLive, hideWatched, hideMembers, blocked
         case importSubs, exportSubs, pauseHistory, clearHistory, clearSearches
         case about, credits, logs
     }
@@ -18,7 +18,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
          "Nếu video không phát hoặc hay dừng, hãy thử đổi “Cách phát”."),
         ("Bớt phiền", [.sponsorBlock, .dearrow, .ryd],
          "SponsorBlock bỏ qua đoạn quảng cáo trong video. DeArrow thay tiêu đề giật tít và ảnh bìa bằng bản do cộng đồng sửa."),
-        ("Lọc nội dung", [.hideShorts, .hideLive, .hideWatched, .blocked], nil),
+        ("Lọc nội dung", [.hideShorts, .hideLive, .hideWatched, .hideMembers, .blocked], nil),
         ("Dữ liệu", [.importSubs, .exportSubs, .pauseHistory, .clearHistory, .clearSearches],
          "Nhập danh sách kênh từ NewPipe, FreeTube, Google Takeout (subscriptions.csv) hoặc OPML."),
         ("Thông tin", [.about, .credits, .logs], "Khi video phát lỗi: mở “Nhật ký phát” rồi bấm nút chia sẻ để gửi cho người làm app."),
@@ -117,6 +117,9 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         case .hideWatched:
             c.textLabel?.text = "Ẩn video đã xem hết"
             toggle(c, lib.hideWatched, #selector(swWatched(_:)))
+        case .hideMembers:
+            c.textLabel?.text = "Ẩn video chỉ dành cho hội viên"
+            toggle(c, lib.hideMembers, #selector(swMembers(_:)))
         case .blocked:
             c.textLabel?.text = "Kênh và từ khoá bị chặn"
             c.detailTextLabel?.text = "\(lib.blockedChannels.count + lib.blockedWords.count)"
@@ -164,6 +167,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
     @objc private func swShorts(_ s: UISwitch) { Library.shared.hideShorts = s.isOn }
     @objc private func swLive(_ s: UISwitch) { Library.shared.hideLive = s.isOn }
     @objc private func swWatched(_ s: UISwitch) { Library.shared.hideWatched = s.isOn }
+    @objc private func swMembers(_ s: UISwitch) { Library.shared.hideMembers = s.isOn }
     @objc private func swPause(_ s: UISwitch) { Library.shared.pauseHistory = s.isOn }
 
     private func pick(_ title: String, _ options: [String], selected: Int, from ip: IndexPath, done: @escaping (Int) -> Void) {

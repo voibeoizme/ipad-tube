@@ -13,6 +13,8 @@ struct Video: Codable, Equatable {
     var date: Double?
     var dateText: String?
     var live: Bool
+    /// Chỉ dành cho hội viên của kênh.
+    var members: Bool?
     var short: Bool?
     /// "video" (mặc định), "channel" hoặc "playlist" (kết quả tìm kiếm)
     var kind: String?
@@ -45,6 +47,7 @@ struct Video: Codable, Equatable {
         date = (d["date"] as? NSNumber)?.doubleValue
         dateText = d["dateText"] as? String
         live = d["live"] as? Bool ?? false
+        members = d["members"] as? Bool
         short = d["short"] as? Bool
         kind = d["type"] as? String
         count = (d["count"] as? NSNumber)?.doubleValue

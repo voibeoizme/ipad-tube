@@ -387,6 +387,7 @@ fn parse_related(r: &Value) -> Vec<Value> {
         out.push(json!({
             "type": "video", "id": vid, "title": title, "channel": channel, "channelId": channel_id,
             "viewsText": views, "dateText": date, "duration": duration, "live": live, "avatar": avatar,
+            "members": crate::account::is_members_only(l),
         }));
     }
     out

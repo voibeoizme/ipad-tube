@@ -143,6 +143,9 @@ pub async fn feed(core: &Arc<Core>, which: &str) -> Result<Value> {
     let r = browse(core, json!({ "browseId": id })).await?;
     let (mut items, cont) = collect(&r);
     crate::web::fix_owners(core, &mut items).await;
+    if which == "subs" {
+        items = crate::api::spread_by_channel(items);
+    }
     let pager = cont.and_then(|c| crate::api::store_pager(core, crate::api::Pager::Tv(c)));
     Ok(json!({"items": items, "pager": pager}))
 }
@@ -251,6 +254,19 @@ pub fn text(v: &Value) -> String {
         return s.to_string();
     }
     String::new()
+}
+
+/// Có nhãn "Chỉ dành cho hội viên" (lockup web: badgeStyle BADGE_MEMBERS_ONLY,
+/// thẻ TV / renderer cũ: style BADGE_STYLE_TYPE_MEMBERS_ONLY). Như Stream Tube (#327).
+pub fn is_members_only(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.iter().any(|(k, c)| {
+            ((k == "style" || k == "badgeStyle") && matches!(c.as_str(), Some("BADGE_MEMBERS_ONLY" | "BADGE_STYLE_TYPE_MEMBERS_ONLY")))
+                || is_members_only(c)
+        }),
+        Value::Array(a) => a.iter().any(is_members_only),
+        _ => false,
+    }
 }
 
 pub fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -417,6 +433,7 @@ fn parse_video(r: &Value) -> Option<Value> {
         "duration": dur.as_deref().and_then(parse_duration),
         "viewsText": views, "dateText": date,
         "channel": channel, "channelId": channel_id,
+        "members": is_members_only(r),
     }))
 }
 
@@ -475,6 +492,7 @@ fn parse_tile(t: &Value) -> Option<Value> {
         "duration": badge.as_deref().and_then(parse_duration),
         "viewsText": views, "dateText": date, "live": live,
         "channel": channel, "channelId": channel_id,
+        "members": is_members_only(t),
     }))
 }
 

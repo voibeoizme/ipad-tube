@@ -37,7 +37,6 @@ final class Library {
         var pauseHistory = false
         var normalizeVolume = true
         var hideMembers = true
-        var incognito = false
 
         init() {}
 
@@ -70,7 +69,6 @@ final class Library {
             pauseHistory = (try? c.decodeIfPresent(Bool.self, forKey: .pauseHistory)) ?? nil ?? d.pauseHistory
             normalizeVolume = (try? c.decodeIfPresent(Bool.self, forKey: .normalizeVolume)) ?? nil ?? d.normalizeVolume
             hideMembers = (try? c.decodeIfPresent(Bool.self, forKey: .hideMembers)) ?? nil ?? d.hideMembers
-            incognito = (try? c.decodeIfPresent(Bool.self, forKey: .incognito)) ?? nil ?? d.incognito
         }
     }
 
@@ -104,7 +102,7 @@ final class Library {
     var autoplay: Bool { get { return d.autoplay } set { d.autoplay = newValue; save() } }
     var normalizeVolume: Bool { get { return d.normalizeVolume } set { d.normalizeVolume = newValue; save() } }
     var hideMembers: Bool { get { return d.hideMembers } set { d.hideMembers = newValue; save() } }
-    var incognito: Bool { get { return d.incognito } set { d.incognito = newValue; save() } }
+
     var speedPerChannel: Bool { get { return d.speedPerChannel } set { d.speedPerChannel = newValue; save() } }
     var sbEnabled: Bool { get { return d.sbEnabled } set { d.sbEnabled = newValue; save() } }
     var dearrow: Bool { get { return d.dearrow } set { d.dearrow = newValue; save() } }
@@ -226,7 +224,7 @@ final class Library {
 
     /// Ghi vị trí đang xem. Không báo thay đổi (gọi liên tục khi đang phát).
     func record(_ v: Video, position: Double, duration: Double) {
-        guard !d.pauseHistory, v.isVideo else { return }
+        guard !d.pauseHistory, !Account.shared.incognito, v.isVideo else { return }
         var e = HistoryEntry(video: v, position: position, duration: duration, watchedAt: Date().timeIntervalSince1970)
         if let i = d.history.firstIndex(where: { $0.video.id == v.id }) {
             if e.duration <= 0 { e.duration = d.history[i].duration }
@@ -251,7 +249,7 @@ final class Library {
     var searches: [String] { return d.searches }
 
     func addSearch(_ q: String) {
-        guard !d.pauseHistory else { return }
+        guard !d.pauseHistory, !Account.shared.incognito else { return }
         d.searches.removeAll { $0.lowercased() == q.lowercased() }
         d.searches.insert(q, at: 0)
         if d.searches.count > 30 { d.searches.removeLast(d.searches.count - 30) }
@@ -305,6 +303,7 @@ final class Library {
             if words.contains(where: { t.contains($0) }) { return false }
             if v.isPlaylist { return true }
             if d.hideShorts && !allowShorts && v.short == true { return false }
+            if d.hideMembers && v.members == true { return false }
             if d.hideLive && v.live { return false }
             if d.hideWatched, let h = position(of: v.id), h.progress > 0.9 { return false }
             return true

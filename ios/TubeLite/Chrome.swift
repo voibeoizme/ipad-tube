@@ -85,7 +85,12 @@ final class AvatarButton: UIButton {
 
     @objc func refresh() {
         let acc = Account.shared
-        if acc.signedIn {
+        if acc.incognito {
+            img.backgroundColor = UIColor(white: 0.25, alpha: 1)
+            img.image = Icons.incognito()
+            img.tintColor = .white
+            accessibilityLabel = "Ẩn danh"
+        } else if acc.signedIn {
             img.tintColor = nil
             img.backgroundColor = VideoCell.color(for: acc.name ?? "")
             img.image = nil

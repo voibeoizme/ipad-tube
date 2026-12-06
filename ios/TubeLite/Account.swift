@@ -8,12 +8,24 @@ extension Notification.Name {
 final class Account {
     static let shared = Account()
     private let ud = UserDefaults.standard
-    private(set) var signedIn: Bool
+    /// Đã đăng nhập và không ở chế độ Ẩn danh.
+    var signedIn: Bool { return stored && !incognito }
+    /// Có tài khoản đã đăng nhập (kể cả đang Ẩn danh).
+    private(set) var stored: Bool
+    /// Ẩn danh (chỉ trong lần mở app này, như Stream Tube 1.0.5): ẩn tài khoản,
+    /// không lưu lịch sử xem / tìm kiếm, không báo lịch sử lên YouTube.
+    private(set) var incognito = false
+
+    func setIncognito(_ on: Bool) {
+        guard on != incognito else { return }
+        incognito = on
+        NotificationCenter.default.post(name: .accountChanged, object: nil)
+    }
     private(set) var name: String?
     private(set) var avatar: String?
 
     private init() {
-        signedIn = ud.bool(forKey: "account.signedIn")
+        stored = ud.bool(forKey: "account.signedIn")
         name = ud.string(forKey: "account.name")
         avatar = ud.string(forKey: "account.avatar")
     }
@@ -27,8 +39,8 @@ final class Account {
     }
 
     func apply(_ on: Bool, _ acc: [String: Any]?) {
-        let changed = on != signedIn
-        signedIn = on
+        let changed = on != stored
+        stored = on
         if on {
             if let n = acc?["name"] as? String { name = n }
             if let a = acc?["avatar"] as? String { avatar = a }
@@ -69,6 +81,20 @@ final class Account {
 
     /// Mở màn hình tài khoản (đã đăng nhập) hoặc màn hình đăng nhập.
     static func open(from nav: UINavigationController?) {
+        if shared.incognito {
+            let a = UIAlertController(title: "Đang ở chế độ Ẩn danh",
+                                      message: "Lịch sử xem và tìm kiếm không được lưu. Tài khoản tạm ẩn.", preferredStyle: .actionSheet)
+            a.addAction(UIAlertAction(title: "Tắt Ẩn danh", style: .default) { _ in shared.setIncognito(false) })
+            a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))
+            if let pop = a.popoverPresentationController, let v = nav?.topViewController?.navigationItem.rightBarButtonItems?.first {
+                pop.barButtonItem = v
+            } else if let pop = a.popoverPresentationController, let view = nav?.view {
+                pop.sourceView = view
+                pop.sourceRect = CGRect(x: view.bounds.maxX - 40, y: 60, width: 1, height: 1)
+            }
+            nav?.present(a, animated: true)
+            return
+        }
         let vc: UIViewController = shared.signedIn ? AccountController(style: .grouped) : LoginController()
         nav?.pushViewController(vc, animated: true)
     }
@@ -249,7 +275,7 @@ final class AccountController: UITableViewController {
         tableView.separatorColor = Theme.line
     }
 
-    override func numberOfSections(in tv: UITableView) -> Int { return 3 }
+    override func numberOfSections(in tv: UITableView) -> Int { return 4 }
 
     override func tableView(_ tv: UITableView, numberOfRowsInSection s: Int) -> Int {
         return s == 0 ? rows.count : 1
@@ -274,6 +300,9 @@ final class AccountController: UITableViewController {
         case 1:
             c.textLabel?.text = "Nhập kênh đã đăng ký vào app"
             c.textLabel?.textColor = Theme.accent
+        case 2:
+            c.textLabel?.text = "Bật Ẩn danh (không lưu lịch sử)"
+            c.textLabel?.textColor = Theme.accent
         default:
             c.textLabel?.text = "Đăng xuất"
             c.textLabel?.textColor = .systemRed
@@ -289,6 +318,9 @@ final class AccountController: UITableViewController {
             navigationController?.pushViewController(AccountFeedController(title: r.0, method: r.1, args: r.2), animated: true)
         case 1:
             importChannels()
+        case 2:
+            Account.shared.setIncognito(true)
+            navigationController?.popViewController(animated: true)
         default:
             let a = UIAlertController(title: "Đăng xuất tài khoản Google?", message: nil, preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))

@@ -12,7 +12,7 @@ use rustypipe::model::{
 use rustypipe::param::search_filter::{Feature, ItemType, Length, Order, SearchFilter, UploadDate};
 use rustypipe::param::ChannelVideoTab;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Danh sách "tải thêm" đang mở.
@@ -512,6 +512,7 @@ async fn feed_items(core: &Arc<Core>, ids: Vec<String>) -> (Vec<Value>, Vec<Stri
 async fn feed(core: &Arc<Core>, ids: Vec<String>) -> Result<Value> {
     let (mut items, failed) = feed_items(core, ids).await;
     items.truncate(200);
+    let items = spread_by_channel(items);
     Ok(json!({"items": items, "failed": failed}))
 }
 
@@ -536,6 +537,49 @@ fn interleave(lists: Vec<Vec<Value>>, exclude: &HashSet<String>, limit: usize) -
         }
     }
     out.truncate(limit);
+    out
+}
+
+fn channel_key(v: &Value) -> String {
+    v["channelId"].as_str().filter(|s| !s.is_empty()).or_else(|| v["channel"].as_str()).unwrap_or("").to_string()
+}
+
+/// Mỗi kênh tối đa `n` video (Stream Tube 1.0.5, #309: một kênh chiếm hết "Dành cho bạn").
+fn cap_per_channel(items: Vec<Value>, n: usize) -> Vec<Value> {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    items
+        .into_iter()
+        .filter(|v| {
+            let k = channel_key(v);
+            if k.is_empty() {
+                return true;
+            }
+            let c = count.entry(k).or_default();
+            *c += 1;
+            *c <= n
+        })
+        .collect()
+}
+
+/// Giữ thứ tự, nhưng hoãn video của kênh đã có 2 trong 8 video gần nhất để một kênh
+/// đăng nhiều không phủ kín màn hình. Không bỏ video nào.
+pub fn spread_by_channel(items: Vec<Value>) -> Vec<Value> {
+    const WINDOW: usize = 8;
+    const MAX_IN_WINDOW: usize = 2;
+    let mut pending: std::collections::VecDeque<Value> = items.into();
+    let mut out: Vec<Value> = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let recent: Vec<String> = out.iter().rev().take(WINDOW).map(channel_key).collect();
+        let fits = pending.iter().position(|v| {
+            let k = channel_key(v);
+            k.is_empty() || recent.iter().filter(|r| **r == k).count() < MAX_IN_WINDOW
+        });
+        let v = match fits {
+            Some(i) => pending.remove(i).unwrap(),
+            None => pending.pop_front().unwrap(),
+        };
+        out.push(v);
+    }
     out
 }
 
@@ -580,7 +624,8 @@ async fn for_you(core: &Arc<Core>, a: &Value) -> Result<Value> {
     let mut lists = related;
     lists.extend(searches);
     lists.push(recent);
-    let items = interleave(lists, &exclude, 120);
+    let items = spread_by_channel(cap_per_channel(interleave(lists, &exclude, 160), 4));
+    let items: Vec<Value> = items.into_iter().take(120).collect();
     if items.is_empty() {
         // Chưa có gì để gợi ý: dùng video thịnh hành nếu YouTube còn trang này.
         if let Ok(t) = core.rp.query().trending().await {
@@ -628,6 +673,7 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
                 Ok(w) => merge_watch(&mut o, w),
                 Err(e) => crate::tlog!("[trang xem] {e:#}"),
             }
+            fill_related(core, &mut o, id).await;
             o["relatedPager"] = json!(store_pager(core, Pager::Videos(d.recommended)));
             o["topComments"] = json!(store_pager(core, Pager::Comments(d.top_comments)));
             o["latestComments"] = json!(store_pager(core, Pager::Comments(d.latest_comments)));
@@ -653,8 +699,32 @@ async fn video(core: &Arc<Core>, id: &str) -> Result<Value> {
                 Ok(w) => merge_watch(&mut o, w),
                 Err(e) => crate::tlog!("[trang xem] {e:#}"),
             }
+            fill_related(core, &mut o, id).await;
             Ok(o)
         }
+    }
+}
+
+/// YouTube không gửi đề xuất (hay gặp ở video trực tiếp đã phát): dùng video mới của
+/// kênh để vẫn có Video tiếp theo (Stream Tube 1.0.5, #350).
+async fn fill_related(core: &Arc<Core>, o: &mut Value, id: &str) {
+    if o["related"].as_array().is_some_and(|a| !a.is_empty()) {
+        return;
+    }
+    let Some(ch) = o["channelId"].as_str().filter(|c| c.starts_with("UC")).map(str::to_string) else { return };
+    if let Ok(c) = core.rp.query().channel_videos(&ch).await {
+        let list: Vec<Value> = items_json(&c.content.items)
+            .into_iter()
+            .filter(|v| v["id"].as_str() != Some(id))
+            .map(|mut v| {
+                if v["channel"].is_null() {
+                    v["channel"] = json!(c.name);
+                    v["channelId"] = json!(c.id);
+                }
+                v
+            })
+            .collect();
+        o["related"] = json!(list);
     }
 }
 
@@ -849,6 +919,16 @@ async fn play(core: &Arc<Core>, id: &str, q: u32, mode: &str, refresh: bool, aud
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spreads_one_channel() {
+        let v = |id: &str, c: &str| json!({"id": id, "channelId": c});
+        let items = vec![v("1", "A"), v("2", "A"), v("3", "A"), v("4", "A"), v("5", "B"), v("6", "C")];
+        let out: Vec<String> = spread_by_channel(items).iter().map(|x| x["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(out, ["1", "2", "5", "6", "3", "4"]);
+        let capped = cap_per_channel(vec![v("1", "A"), v("2", "A"), v("3", "A")], 2);
+        assert_eq!(capped.len(), 2);
+    }
+
     #[test]
     fn interleave_dedupes() {
         let a = vec![json!({"id":"a"}), json!({"id":"b"})];

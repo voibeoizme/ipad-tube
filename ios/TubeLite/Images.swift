@@ -171,6 +171,25 @@ enum Icons {
         }
     }
 
+    /// Mũ và kính (chế độ Ẩn danh).
+    static func incognito() -> UIImage {
+        return draw { c in
+            let hat = UIBezierPath()
+            hat.move(to: CGPoint(x: 3, y: 12)); hat.addLine(to: CGPoint(x: 23, y: 12))
+            hat.lineWidth = 2; hat.stroke()
+            let top = UIBezierPath()
+            top.move(to: CGPoint(x: 7, y: 11)); top.addLine(to: CGPoint(x: 9, y: 4)); top.addLine(to: CGPoint(x: 13, y: 6))
+            top.addLine(to: CGPoint(x: 17, y: 4)); top.addLine(to: CGPoint(x: 19, y: 11)); top.close()
+            top.fill()
+            let l = UIBezierPath(ovalIn: CGRect(x: 4.5, y: 15.5, width: 7, height: 6))
+            let r = UIBezierPath(ovalIn: CGRect(x: 14.5, y: 15.5, width: 7, height: 6))
+            for p in [l, r] { p.lineWidth = 2; p.stroke() }
+            let b = UIBezierPath()
+            b.move(to: CGPoint(x: 11.5, y: 18)); b.addLine(to: CGPoint(x: 14.5, y: 18))
+            b.lineWidth = 2; b.stroke()
+        }
+    }
+
     static func library() -> UIImage {
         return draw { _ in
             let p = UIBezierPath(ovalIn: CGRect(x: 3.5, y: 3.5, width: 19, height: 19))
