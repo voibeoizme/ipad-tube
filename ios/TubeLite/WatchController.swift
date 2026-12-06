@@ -141,19 +141,6 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func loadThumbIfNeeded() {
-        if thumb.image != nil || thumb.isLoadingRemote { return }
-        if let t = video.dearrowTime {
-            thumb.setRemote(Core.shared.local("/dthumb/\(video.id)?t=\(t)"), fallback: Core.shared.thumbURL(video.id), maxPixel: 640)
-        } else {
-            thumb.setRemote(Core.shared.thumbURL(video.id), maxPixel: 640)
-        }
-    }
-
-    func cancelThumb() {
-        thumb.cancelRemote()
-    }
-
     /// Trang xem đang giữ quyền phát (mỗi lúc chỉ một).
     private static weak var active: WatchController?
 
