@@ -1632,7 +1632,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                                    hasDisclosure: true) { [weak self] in
             self?.openContentsPanel(preferTranscript: self?.chapters.isEmpty ?? true)
         })
-        present(DarkSheetController(items: items), animated: true)
+        sheet.setItems(items)
+        present(sheet, animated: true)
     }
 
     // MARK: Phát

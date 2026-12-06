@@ -44,6 +44,11 @@ final class DarkSheetController: UIViewController, UITableViewDataSource, UITabl
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func setItems(_ items: [DarkSheetItem]) {
+        pages = [(pages.first?.title, items)]
+        if isViewLoaded { reloadCard(animated: false) }
+    }
+
     func push(title: String, items: [DarkSheetItem]) {
         pages.append((title, items))
         reloadCard(animated: true)
