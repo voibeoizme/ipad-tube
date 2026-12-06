@@ -5,7 +5,7 @@ import MobileCoreServices
 final class SettingsController: UITableViewController, UIDocumentPickerDelegate {
     private enum Row {
         case theme, accent
-        case quality, mode, autoplay, audioOnly, speedPerChannel, backgroundAudio
+        case quality, mode, autoplay, audioOnly, speedPerChannel, backgroundAudio, normalize
         case sponsorBlock, dearrow, ryd
         case hideShorts, hideLive, hideWatched, blocked
         case importSubs, exportSubs, pauseHistory, clearHistory, clearSearches
@@ -14,7 +14,7 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
 
     private let sections: [(String, [Row], String?)] = [
         ("Giao diện", [.theme, .accent], nil),
-        ("Phát video", [.quality, .mode, .autoplay, .audioOnly, .speedPerChannel, .backgroundAudio],
+        ("Phát video", [.quality, .mode, .autoplay, .audioOnly, .speedPerChannel, .backgroundAudio, .normalize],
          "Nếu video không phát hoặc hay dừng, hãy thử đổi “Cách phát”."),
         ("Bớt phiền", [.sponsorBlock, .dearrow, .ryd],
          "SponsorBlock bỏ qua đoạn quảng cáo trong video. DeArrow thay tiêu đề giật tít và ảnh bìa bằng bản do cộng đồng sửa."),
@@ -95,6 +95,9 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         case .backgroundAudio:
             c.textLabel?.text = "Phát tiếp tiếng khi khoá màn hình"
             toggle(c, lib.backgroundAudio, #selector(swBg(_:)))
+        case .normalize:
+            c.textLabel?.text = "Chuẩn hoá âm lượng (như YouTube)"
+            toggle(c, lib.normalizeVolume, #selector(swNormalize(_:)))
         case .sponsorBlock:
             c.textLabel?.text = "SponsorBlock"
             c.detailTextLabel?.text = lib.sbEnabled ? "Bật" : "Tắt"
@@ -148,6 +151,10 @@ final class SettingsController: UITableViewController, UIDocumentPickerDelegate 
         return c
     }
 
+    @objc private func swNormalize(_ s: UISwitch) {
+        Library.shared.normalizeVolume = s.isOn
+        NotificationCenter.default.post(name: .volumeSettingChanged, object: nil)
+    }
     @objc private func swAutoplay(_ s: UISwitch) { Library.shared.autoplay = s.isOn }
     @objc private func swAudio(_ s: UISwitch) { Library.shared.audioOnly = s.isOn }
     @objc private func swSpeed(_ s: UISwitch) { Library.shared.speedPerChannel = s.isOn }

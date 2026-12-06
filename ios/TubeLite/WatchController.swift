@@ -83,6 +83,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private var timeObs: Any?
     private var stallTimer: Timer?
     private var stallSeconds = 0
+    /// Tạm dừng lâu (≥ 10 phút) thì link luồng có thể đã hết hạn: lúc phát lại mà
+    /// đứng 6 giây là nạp lại ngay, không đợi 30 giây (Stream Tube 1.0.5, #448).
+    private var pausedSince: Date?
+    private var resumedAfterLongPause: Date?
     private var stalled = 0
     private var lastBuffered = 0.0
     /// Vị trí đang xem gần nhất (cập nhật 0,4 giây một lần, kể cả khi tua)
@@ -253,6 +257,10 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         downloadButton.addTarget(self, action: #selector(download), for: .touchUpInside)
         chatButton.addTarget(self, action: #selector(openChat), for: .touchUpInside)
         NotificationCenter.default.addObserver(self, selector: #selector(downloadsChanged), name: .downloadsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyVolume), name: .volumeSettingChanged, object: nil)
+        playerView.endScreen.onOpen = { [weak self] c in self?.openEndCard(c) }
+        playerView.upNext.onPlay = { [weak self] in self?.playUpNext() }
+        playerView.upNext.onCancel = { [weak self] in self?.upNextVideo = nil }
         qualityButton.addTarget(self, action: #selector(chooseQuality), for: .touchUpInside)
         speedButton.addTarget(self, action: #selector(chooseSpeed), for: .touchUpInside)
         audioButton.addTarget(self, action: #selector(toggleAudio), for: .touchUpInside)
@@ -336,6 +344,15 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             guard let self = self else { return }
             // chỉ một video phát cùng lúc: trang này phát thì trang khác dừng
             if p.rate > 0 { self.claimPlayback() }
+            if p.rate == 0 {
+                if self.pausedSince == nil { self.pausedSince = Date() }
+            } else {
+                if let since = self.pausedSince, Date().timeIntervalSince(since) >= 600 {
+                    self.resumedAfterLongPause = Date()
+                    Core.shared.log("phát lại sau khi dừng \(Int(Date().timeIntervalSince(since) / 60)) phút")
+                }
+                self.pausedSince = nil
+            }
             // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
             if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
         }
@@ -494,6 +511,13 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         askSegment = nil
         votes = nil
         player.isMuted = false
+        loudnessDb = nil
+        applyVolume()
+        upNextVideo = nil
+        pausedSince = nil
+        resumedAfterLongPause = nil
+        playerView.upNext.stop()
+        playerView.endScreen.set([])
         skipButton.isHidden = true
         segBar.segments = []
         segBar.chapters = []
@@ -516,7 +540,61 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         loadDetails()
         loadSponsor()
         loadVotes()
+        loadExtras()
         startPlayback()
+    }
+
+    // MARK: Thẻ cuối video, Video tiếp theo, âm lượng (theo Stream Tube 1.0.5 / Android 1.2.0)
+
+    private var loudnessDb: Double?
+    private var upNextVideo: Video?
+
+    private func loadExtras(attempt: Int = 0) {
+        let id = video.id
+        Core.shared.call("player_extras", ["id": id]) { [weak self] r in
+            guard let self = self, self.video.id == id else { return }
+            guard case .success(let v) = r, let d = v as? [String: Any] else {
+                if attempt < 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        guard let self = self, self.video.id == id else { return }
+                        self.loadExtras(attempt: attempt + 1)
+                    }
+                }
+                return
+            }
+            self.loudnessDb = (d["loudnessDb"] as? NSNumber)?.doubleValue
+            self.applyVolume()
+            self.playerView.endScreen.set(d["endscreen"] as? [[String: Any]] ?? [])
+        }
+    }
+
+    /// YouTube chỉ giảm tiếng video quá to (loudnessDb > 0), không tăng video nhỏ.
+    @objc private func applyVolume() {
+        var v: Float = 1
+        if Library.shared.normalizeVolume, let db = loudnessDb, db.isFinite, db > 0 {
+            v = Float(pow(10, -min(db, 24) / 20))
+        }
+        player.volume = v
+    }
+
+    private func openEndCard(_ c: EndScreenView.Card) {
+        switch c.kind {
+        case "video":
+            switchTo(Video(id: c.target, title: c.title))
+        case "channel":
+            player.pause()
+            navigationController?.pushViewController(ChannelController(id: c.target, name: c.title.isEmpty ? nil : c.title), animated: true)
+        default:
+            player.pause()
+            navigationController?.pushViewController(PlaylistController(id: c.target, name: c.title.isEmpty ? nil : c.title), animated: true)
+        }
+    }
+
+    private func playUpNext() {
+        guard let v = upNextVideo else { return }
+        upNextVideo = nil
+        if let i = queue.firstIndex(of: v) { queueIndex = i }
+        load(v, start: 0)
     }
 
     private func loadDetails(attempt: Int = 0) {
@@ -1046,6 +1124,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         guard t.isFinite else { return }
         if abs(t - lastTick) > 3 { Core.shared.log("vị trí nhảy \(Int(lastTick))s → \(Int(t))s (\(player.timeControlStatus.rawValue))") }
         lastTick = t
+        // tua lại / bấm phát khi đang đếm ngược: thôi chuyển video
+        if playerView.upNext.isCounting, player.rate > 0 {
+            playerView.upNext.stop()
+            upNextVideo = nil
+        }
         if t > 1, player.currentItem?.status == .readyToPlay { lastPos = t }
         segBar.position = t
         playerView.update(time: t, duration: segBar.duration)
@@ -1128,12 +1211,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if pos > 1 { resumeAt = pos }
     }
 
-    private func recoverHere(_ text: String) {
+    private func recoverHere(_ text: String, fresh: Bool = false) {
         rememberPosition()
         Core.shared.log("nạp lại: \(text) — sẽ phát tiếp tại \(Int(resumeAt))s")
         stallSeconds = 0
         setOverlay(text)
-        loader.recover()
+        loader.recover(fresh: fresh)
     }
 
     /// Cuối phần đã tải của đoạn đang phát (giây).
@@ -1163,9 +1246,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             lastBuffered = end
             stalled += 1
             if stalled == 3 { setOverlay("Đang tải…") }
-            if stallSeconds >= 30 {
+            let afterLongPause = resumedAfterLongPause.map { Date().timeIntervalSince($0) < 90 } ?? false
+            if stallSeconds >= (afterLongPause ? 6 : 30) {
+                resumedAfterLongPause = nil
                 stalled = 0
-                recoverHere("Mạng chậm, đang nối lại…")
+                recoverHere(afterLongPause ? "Đang nối lại sau khi dừng lâu…" : "Mạng chậm, đang nối lại…", fresh: afterLongPause)
             }
         } else {
             if stalled >= 3 && overlayLabel.text == "Đang tải…" { setOverlay(nil) }
@@ -1186,14 +1271,19 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         }
         var next: Video?
         if queueIndex + 1 < queue.count {
-            queueIndex += 1
-            next = queue[queueIndex]
+            next = queue[queueIndex + 1]
         } else if Library.shared.autoplay, let r = related.first(where: { Library.shared.position(of: $0.id) == nil }) ?? related.first {
             next = r
         }
         guard let v = next, viewIfLoaded?.window != nil || UIApplication.shared.applicationState == .background else { return }
-        toast(self, "Phát tiếp: \(v.title)")
-        load(v, start: 0)
+        // chạy nền: phát luôn; đang xem: đếm ngược như YouTube để còn kịp huỷ
+        if UIApplication.shared.applicationState == .background {
+            upNextVideo = v
+            playUpNext()
+            return
+        }
+        upNextVideo = v
+        playerView.upNext.start(v)
     }
 
     private func saveProgress(force: Bool) {

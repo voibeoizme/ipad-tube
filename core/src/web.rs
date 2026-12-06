@@ -218,6 +218,69 @@ pub async fn fix_owners(core: &Core, items: &mut [Value]) {
     });
 }
 
+// ---------- Thẻ cuối video, âm lượng (WEB player) ----------
+
+/// {"loudnessDb": số?, "endscreen": [...]}: như Stream Tube 1.0.5 (streams.rs:
+/// parse_endscreen, loudness_db). Các khung toạ độ tính theo tỉ lệ khung video (0..1).
+pub async fn player_extras(core: &Core, id: &str) -> Result<Value> {
+    let r = call(core, "player", json!({ "videoId": id, "contentCheckOk": true, "racyCheckOk": true })).await?;
+    Ok(json!({
+        "loudnessDb": r.pointer("/playerConfig/audioConfig/loudnessDb").and_then(Value::as_f64),
+        "endscreen": parse_endscreen(&r),
+    }))
+}
+
+fn ms(v: Option<&Value>) -> f64 {
+    v.and_then(|v| v.as_str().and_then(|x| x.parse::<f64>().ok()).or_else(|| v.as_f64())).unwrap_or(0.0)
+}
+
+fn parse_endscreen(r: &Value) -> Vec<Value> {
+    let Some(elements) = r.pointer("/endscreen/endscreenRenderer/elements").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in elements {
+        let Some(el) = item.get("endscreenElementRenderer") else { continue };
+        let f = |k: &str| el.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let (start, end) = (ms(el.get("startMs")), ms(el.get("endMs")));
+        let width = f("width");
+        if width <= 0.0 || end <= start {
+            continue;
+        }
+        let ep = el.get("endpoint");
+        let s = |p: &str| ep.and_then(|e| e.pointer(p)).and_then(Value::as_str);
+        let (kind, target) = if let Some(v) = s("/watchEndpoint/videoId") {
+            ("video", v)
+        } else if let Some(p) = s("/watchPlaylistEndpoint/playlistId") {
+            ("playlist", p)
+        } else if let Some(b) = s("/browseEndpoint/browseId") {
+            match b.strip_prefix("VL") {
+                Some(p) => ("playlist", p),
+                None => ("channel", b),
+            }
+        } else {
+            continue;
+        };
+        let image = el
+            .pointer("/image/thumbnails")
+            .and_then(Value::as_array)
+            .and_then(|t| t.last())
+            .and_then(|t| t.get("url"))
+            .and_then(Value::as_str)
+            .map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.to_string() });
+        out.push(json!({
+            "style": el.get("style").and_then(Value::as_str).unwrap_or(""),
+            "title": el.get("title").map(crate::account::text).unwrap_or_default(),
+            "image": image,
+            "left": f("left"), "top": f("top"), "width": width,
+            "aspect": el.get("aspectRatio").and_then(Value::as_f64).unwrap_or(16.0 / 9.0).max(0.25),
+            "start": start / 1000.0, "end": end / 1000.0,
+            "kind": kind, "target": target,
+        }));
+    }
+    out
+}
+
 // ---------- Trang xem, trang kênh ----------
 
 /// Video đề xuất từ trang xem (WEB `next`), đọc thẳng `lockupViewModel` để có đủ
@@ -405,6 +468,25 @@ mod tests {
         assert_eq!(parse_vi_count("504 N người đăng ký"), Some(504_000));
         assert_eq!(parse_vi_count("1,23 Tr người đăng ký"), Some(1_230_000));
         assert_eq!(parse_vi_count("3.215 người đăng ký"), Some(3215));
+    }
+
+    #[test]
+    fn endscreen_parses() {
+        let r = serde_json::json!({"endscreen": {"endscreenRenderer": {"elements": [
+            {"endscreenElementRenderer": {"style": "VIDEO", "left": 0.1, "top": 0.2, "width": 0.3, "aspectRatio": 1.7777,
+              "startMs": "100000", "endMs": "120000", "title": {"simpleText": "Tiếp"},
+              "image": {"thumbnails": [{"url": "https://i.ytimg.com/a.jpg"}]},
+              "endpoint": {"watchEndpoint": {"videoId": "abcdefghijk"}}}},
+            {"endscreenElementRenderer": {"style": "CHANNEL", "left": 0.6, "top": 0.2, "width": 0.1,
+              "startMs": "100000", "endMs": "120000", "endpoint": {"browseEndpoint": {"browseId": "UCx"}}}},
+            {"endscreenElementRenderer": {"width": 0.0, "startMs": "1", "endMs": "2"}}
+        ]}}, "playerConfig": {"audioConfig": {"loudnessDb": 7.5}}});
+        let e = super::parse_endscreen(&r);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0]["kind"], "video");
+        assert_eq!(e[0]["target"], "abcdefghijk");
+        assert_eq!(e[0]["start"], 100.0);
+        assert_eq!(e[1]["kind"], "channel");
     }
 
     #[test]

@@ -65,6 +65,7 @@ extension Notification.Name {
     static let appBackground = Notification.Name("tube.appBackground")
     static let appForeground = Notification.Name("tube.appForeground")
     static let libraryChanged = Notification.Name("tube.libraryChanged")
+    static let volumeSettingChanged = Notification.Name("tube.volumeSettingChanged")
 }
 
 final class DarkNav: UINavigationController {

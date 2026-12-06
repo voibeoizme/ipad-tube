@@ -70,8 +70,15 @@ final class StreamLoader {
 
     /// Đang phát thì đứng hình hoặc lỗi giữa chừng: nạp lại chính nguồn đó (vị trí xem
     /// do màn hình xem giữ). Lỗi lặp lại liên tục mới đổi sang nguồn khác.
-    func recover() {
+    /// `fresh`: lấy link mới ngay (sau khi dừng lâu link thường đã hết hạn).
+    func recover(fresh: Bool = false) {
         guard !sources.isEmpty else { request(refresh: true); return }
+        if fresh {
+            lastReload = Date()
+            Core.shared.log("nạp lại nguồn \(currentKind) với link mới")
+            request(refresh: true, keepIndex: index)
+            return
+        }
         // đã phát ổn một lúc thì đếm lại từ đầu
         if Date().timeIntervalSince(lastReload) > 120 { reloads = 0 }
         lastReload = Date()

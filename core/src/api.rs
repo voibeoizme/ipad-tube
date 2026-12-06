@@ -133,6 +133,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "download_status" => Ok(downloads::status(core)),
         "download_cancel" => Ok(downloads::cancel(core, arg_str(a, "id"))),
         "transcript" => downloads::transcript(core, arg_str(a, "id"), arg_str(a, "format")).await,
+        "player_extras" => crate::web::player_extras(core, arg_str(a, "id")).await,
         "live_chat" => crate::livechat::fetch(core, arg_str(a, "id"), arg_str(a, "cont")).await,
         "logs" => Ok(json!(crate::log_text())),
         "log" => {

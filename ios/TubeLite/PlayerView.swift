@@ -10,6 +10,8 @@ final class PlayerView: UIView {
     let poster = UIImageView()
     private let dim = UIView()
     let controls = UIView()
+    let endScreen = EndScreenView()
+    let upNext = UpNextView()
     private let playButton = UIButton(type: .custom)
     private let prevButton = UIButton(type: .custom)
     private let nextButton = UIButton(type: .custom)
@@ -160,6 +162,8 @@ final class PlayerView: UIView {
         controls.addSubview(actionRow)
         setActions(liked: 0, saved: false, nextThumbURL: nil)
         addSubview(controls)
+        addSubview(endScreen)
+        addSubview(upNext)
 
         for l in [rippleLeft, rippleRight, zoomLabel] {
             l.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
@@ -195,6 +199,7 @@ final class PlayerView: UIView {
     func update(time t: Double, duration d: Double) {
         current = t
         if d.isFinite && d > 0 { duration = d }
+        endScreen.update(time: t)
         playButton.setImage(player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate ? Icons.pause() : Icons.play(), for: .normal)
         let text = duration > 0 ? "\(Fmt.duration(t)) / \(Fmt.duration(duration))" : Fmt.duration(t)
         if timeLabel.text != text {
@@ -369,6 +374,10 @@ final class PlayerView: UIView {
         poster.frame = b
         controls.frame = b
         dim.frame = b
+        upNext.frame = b
+        // thẻ cuối video bám theo khung hình thật (không gồm viền đen)
+        let vr = video.playerLayer.videoRect
+        endScreen.frame = vr.width > 10 ? vr : b
         let big: CGFloat = 64
         playButton.frame = CGRect(x: b.midX - big / 2, y: b.midY - big / 2, width: big, height: big)
         let gap: CGFloat = min(140, b.width / 5)

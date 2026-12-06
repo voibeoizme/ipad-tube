@@ -35,6 +35,9 @@ final class Library {
         var theme = "dark"
         var accent = 0
         var pauseHistory = false
+        var normalizeVolume = true
+        var hideMembers = true
+        var incognito = false
 
         init() {}
 
@@ -65,6 +68,9 @@ final class Library {
             theme = (try? c.decodeIfPresent(String.self, forKey: .theme)) ?? nil ?? d.theme
             accent = (try? c.decodeIfPresent(Int.self, forKey: .accent)) ?? nil ?? d.accent
             pauseHistory = (try? c.decodeIfPresent(Bool.self, forKey: .pauseHistory)) ?? nil ?? d.pauseHistory
+            normalizeVolume = (try? c.decodeIfPresent(Bool.self, forKey: .normalizeVolume)) ?? nil ?? d.normalizeVolume
+            hideMembers = (try? c.decodeIfPresent(Bool.self, forKey: .hideMembers)) ?? nil ?? d.hideMembers
+            incognito = (try? c.decodeIfPresent(Bool.self, forKey: .incognito)) ?? nil ?? d.incognito
         }
     }
 
@@ -96,6 +102,9 @@ final class Library {
     var backgroundAudio: Bool { get { return d.backgroundAudio } set { d.backgroundAudio = newValue; save() } }
     var audioOnly: Bool { get { return d.audioOnly } set { d.audioOnly = newValue; save() } }
     var autoplay: Bool { get { return d.autoplay } set { d.autoplay = newValue; save() } }
+    var normalizeVolume: Bool { get { return d.normalizeVolume } set { d.normalizeVolume = newValue; save() } }
+    var hideMembers: Bool { get { return d.hideMembers } set { d.hideMembers = newValue; save() } }
+    var incognito: Bool { get { return d.incognito } set { d.incognito = newValue; save() } }
     var speedPerChannel: Bool { get { return d.speedPerChannel } set { d.speedPerChannel = newValue; save() } }
     var sbEnabled: Bool { get { return d.sbEnabled } set { d.sbEnabled = newValue; save() } }
     var dearrow: Bool { get { return d.dearrow } set { d.dearrow = newValue; save() } }
