@@ -131,6 +131,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, a: &Value) -> Result<Value
         "not_interested" => account::not_interested(core, arg_str(a, "token")).await,
         "comment_post" => account::comment_post(core, arg_str(a, "id"), arg_str(a, "text")).await,
         "comment_reply" => account::comment_reply(core, arg_str(a, "videoId"), arg_str(a, "commentId"), arg_str(a, "text")).await,
+        "comment_action" => account::comment_action(core, arg_str(a, "videoId"), arg_str(a, "parentId"), arg_str(a, "commentId"), arg_str(a, "kind")).await,
         "subscribe" => account::subscribe(core, arg_str(a, "id"), a["on"].as_bool().unwrap_or(true)).await,
         "download" => {
             let q = a["q"].as_u64().unwrap_or(720) as u32;

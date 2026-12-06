@@ -176,14 +176,14 @@ final class CommentCell: UITableViewCell {
         var h = c["author"] as? String ?? ""
         if c["byOwner"] as? Bool == true { h += " ✓" }
         if let d = c["date"] as? String, !d.isEmpty { h += " · \(d)" }
-        if c["pinned"] as? Bool == true { h = "📌 " + h }
+        if c["pinned"] as? Bool == true { h = "Đã ghim · " + h }
         head.text = h
         body.linkTextAttributes = [.foregroundColor: Theme.accent]
         body.attributedText = linkify(c["text"] as? String ?? "", font: UIFont.systemFont(ofSize: 15), color: Theme.text, link: Theme.accent)
         var f: [String] = []
-        if let l = (c["likes"] as? NSNumber)?.doubleValue, l > 0 { f.append("👍 \(Fmt.count(l))") }
+        if let l = (c["likes"] as? NSNumber)?.doubleValue, l > 0 { f.append("\(Fmt.count(l)) thích") }
         if c["hearted"] as? Bool == true { f.append("❤︎") }
-        if let r = (c["replyCount"] as? NSNumber)?.intValue, r > 0, !indent { f.append("💬 \(r) trả lời ›") }
+        if let r = (c["replyCount"] as? NSNumber)?.intValue, r > 0, !indent { f.append("\(r) trả lời ›") }
         foot.text = f.joined(separator: "   ")
         foot.isHidden = f.isEmpty
     }

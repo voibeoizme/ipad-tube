@@ -176,6 +176,23 @@ pub async fn transcript(core: &Arc<Core>, id: &str, format: &str) -> Result<Valu
     url.query_pairs_mut().clear().extend_pairs(pairs).append_pair("fmt", "vtt");
     let vtt = core.http.get(url.as_str()).send().await?.text().await?;
     let cues = parse_vtt(&vtt);
+    let mut cues_json = Vec::new();
+    let mut last_cue = String::new();
+    for (a, _, t) in &cues {
+        if *t == last_cue {
+            continue;
+        }
+        last_cue = t.clone();
+        let secs = parse_vtt_secs(a);
+        let raw = a.split('.').next().unwrap_or(a);
+        let label = raw.strip_prefix("00:").unwrap_or(raw).trim_start_matches('0');
+        let label = if label.is_empty() || label.starts_with(':') {
+            if label.starts_with(':') { format!("0{label}") } else { "0:00".into() }
+        } else {
+            label.to_string()
+        };
+        cues_json.push(json!({ "t": secs, "label": label, "text": t }));
+    }
     let text = if format == "srt" {
         let mut s = String::new();
         for (n, (a, b, t)) in cues.iter().enumerate() {
@@ -194,7 +211,16 @@ pub async fn transcript(core: &Arc<Core>, id: &str, format: &str) -> Result<Valu
         }
         s
     };
-    Ok(json!({"text": text, "lang": sub.lang_name, "ext": if format == "srt" { "srt" } else { "txt" }}))
+    Ok(json!({"text": text, "cues": cues_json, "lang": sub.lang_name, "ext": if format == "srt" { "srt" } else { "txt" }}))
+}
+
+fn parse_vtt_secs(a: &str) -> f64 {
+    let mut parts = a.split(':').collect::<Vec<_>>();
+    parts.reverse();
+    let s = parts.first().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let m = parts.get(1).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let h = parts.get(2).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    h * 3600.0 + m * 60.0 + s
 }
 
 /// (bắt đầu, kết thúc, chữ) — bỏ thẻ định dạng, gộp dòng.

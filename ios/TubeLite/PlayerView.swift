@@ -62,8 +62,25 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
     private let rippleLeft = PaddedLabel()
     private let rippleRight = PaddedLabel()
     private let zoomLabel = PaddedLabel()
+    private let lockOverlay = UIView()
+    private let unlockBtn = UIButton(type: .custom)
+    private var lockHideTimer: Timer?
     private var hideTimer: Timer?
     private(set) var controlsShown = true
+    var isLocked = false {
+        didSet {
+            lockHideTimer?.invalidate()
+            controls.isHidden = isLocked
+            lockOverlay.isHidden = !isLocked
+            if isLocked {
+                hideControls()
+                showUnlockPrompt()
+            } else {
+                unlockBtn.alpha = 0
+                showControls()
+            }
+        }
+    }
 
     var onSeek: ((Double) -> Void)?
     var onPlayPause: (() -> Void)?
@@ -180,6 +197,22 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         addSubview(otherTray)
         addSubview(upNext)
 
+        lockOverlay.isHidden = true
+        lockOverlay.backgroundColor = .clear
+        lockOverlay.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(lockOverlayTap)))
+        unlockBtn.setImage(Icons.lock(), for: .normal)
+        unlockBtn.setTitle("  Mở khoá màn hình", for: .normal)
+        unlockBtn.tintColor = .white
+        unlockBtn.setTitleColor(.white, for: .normal)
+        unlockBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        unlockBtn.backgroundColor = UIColor(white: 0.1, alpha: 0.85)
+        unlockBtn.layer.cornerRadius = 20
+        unlockBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 18, bottom: 10, right: 18)
+        unlockBtn.alpha = 0
+        unlockBtn.addTarget(self, action: #selector(unlockTap), for: .touchUpInside)
+        lockOverlay.addSubview(unlockBtn)
+        addSubview(lockOverlay)
+
         for l in [rippleLeft, rippleRight, zoomLabel] {
             l.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
             l.textColor = .white
@@ -228,6 +261,7 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if isLocked { return false }
         var v = touch.view
         while let cur = v, cur !== self {
             if cur is UIControl || cur === airplay || cur === otherTray || cur === upNext { return false }
@@ -388,10 +422,62 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    // MARK: Phụ đề (từ danh sách phát HLS)
+    // MARK: Phụ đề & Bản âm thanh (từ danh sách phát HLS)
 
     private var legible: AVMediaSelectionGroup? {
         return player.currentItem?.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
+    }
+
+    private var audible: AVMediaSelectionGroup? {
+        return player.currentItem?.asset.mediaSelectionGroup(forMediaCharacteristic: .audible)
+    }
+
+    var hasSubtitles: Bool {
+        return !(legible?.options.isEmpty ?? true)
+    }
+
+    var currentSubtitleName: String {
+        guard let item = player.currentItem, let g = legible,
+              let cur = item.currentMediaSelection.selectedMediaOption(in: g) else { return "Tắt" }
+        return cur.displayName
+    }
+
+    var hasMultipleAudioTracks: Bool {
+        return (audible?.options.count ?? 0) > 1
+    }
+
+    var currentAudioName: String? {
+        guard let item = player.currentItem, let g = audible else { return nil }
+        return item.currentMediaSelection.selectedMediaOption(in: g)?.displayName ?? g.options.first?.displayName
+    }
+
+    func subtitleSheetItems(afterPick: @escaping () -> Void) -> [DarkSheetItem] {
+        guard let item = player.currentItem, let g = legible else { return [] }
+        let cur = item.currentMediaSelection.selectedMediaOption(in: g)
+        var list = [DarkSheetItem(title: "Tắt", selected: cur == nil) { [weak self] in
+            item.select(nil, in: g)
+            self?.updateCC()
+            afterPick()
+        }]
+        for o in g.options {
+            list.append(DarkSheetItem(title: o.displayName, selected: o == cur) { [weak self] in
+                item.select(o, in: g)
+                self?.updateCC()
+                afterPick()
+            })
+        }
+        return list
+    }
+
+    func audioSheetItems(afterPick: @escaping () -> Void) -> [DarkSheetItem] {
+        guard let item = player.currentItem, let g = audible else { return [] }
+        let cur = item.currentMediaSelection.selectedMediaOption(in: g)
+        return g.options.map { o in
+            DarkSheetItem(title: o.displayName, selected: o == cur) {
+                item.select(o, in: g)
+                afterPick()
+            }
+        }
     }
 
     private func updateCC() {
@@ -404,26 +490,28 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         ccButton.alpha = on ? 1 : 0.5
     }
 
-    @objc private func ccTap() {
-        guard let item = player.currentItem, let g = legible else { return }
-        showControls(autoHide: false)
-        let a = UIAlertController(title: "Phụ đề", message: nil, preferredStyle: .actionSheet)
-        let cur = item.currentMediaSelection.selectedMediaOption(in: g)
-        a.addAction(UIAlertAction(title: "Tắt" + (cur == nil ? " ✓" : ""), style: .default) { [weak self] _ in
-            item.select(nil, in: g)
-            self?.updateCC()
-        })
-        for o in g.options {
-            let name = o.displayName
-            a.addAction(UIAlertAction(title: name + (o == cur ? " ✓" : ""), style: .default) { [weak self] _ in
-                item.select(o, in: g)
-                self?.updateCC()
-            })
+    @objc private func lockOverlayTap() {
+        showUnlockPrompt()
+    }
+
+    @objc private func unlockTap() {
+        isLocked = false
+    }
+
+    private func showUnlockPrompt() {
+        lockHideTimer?.invalidate()
+        UIView.animate(withDuration: 0.2) { self.unlockBtn.alpha = 1 }
+        lockHideTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            guard let self = self, self.isLocked else { return }
+            UIView.animate(withDuration: 0.25) { self.unlockBtn.alpha = 0 }
         }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        a.popoverPresentationController?.sourceView = ccButton
-        a.popoverPresentationController?.sourceRect = ccButton.bounds
-        parentViewController?.present(a, animated: true, completion: nil)
+    }
+
+    @objc private func ccTap() {
+        let items = subtitleSheetItems {}
+        guard !items.isEmpty else { return }
+        showControls(autoHide: false)
+        parentViewController?.present(DarkSheetController(title: "Phụ đề", items: items), animated: true)
     }
 
     private var parentViewController: UIViewController? {
@@ -446,6 +534,9 @@ final class PlayerView: UIView, UIGestureRecognizerDelegate {
         dim.frame = b
         otherTray.frame = b
         upNext.frame = b
+        lockOverlay.frame = b
+        unlockBtn.sizeToFit()
+        unlockBtn.center = CGPoint(x: b.midX, y: b.midY)
         // thẻ cuối video bám theo khung hình thật (không gồm viền đen)
         let vr = video.playerLayer.videoRect
         endScreen.frame = vr.width > 10 ? vr : b

@@ -428,6 +428,122 @@ pub async fn comment_reply(core: &Arc<Core>, video_id: &str, comment_id: &str, b
     Ok(json!({ "ok": true }))
 }
 
+fn find_replies_continuation(r: &Value, parent_id: &str) -> Option<String> {
+    let mut threads = Vec::new();
+    find_all(r, "commentThreadRenderer", &mut threads);
+    for th in threads {
+        if contains_comment_id(th, parent_id) {
+            if let Some(rep) = th.get("replies") {
+                if let Some(tok) = find(rep, "continuationCommand").and_then(|c| c.get("token")).and_then(Value::as_str) {
+                    return Some(tok.to_string());
+                }
+                if let Some(tok) = find(rep, "nextContinuationData").and_then(|c| c.get("continuation")).and_then(Value::as_str) {
+                    return Some(tok.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_action_in(v: &Value, toggled: bool) -> Option<String> {
+    let order: &[&str] = if toggled {
+        &["toggledServiceEndpoint", "defaultServiceEndpoint", "serviceEndpoint", "onTap"]
+    } else {
+        &["defaultServiceEndpoint", "serviceEndpoint", "onTap", "toggledServiceEndpoint"]
+    };
+    for key in order {
+        if let Some(sub) = find(v, key) {
+            if let Some(act) = find(sub, "performCommentActionEndpoint").and_then(|e| e.get("action")).and_then(Value::as_str) {
+                return Some(act.to_string());
+            }
+        }
+    }
+    find(v, "performCommentActionEndpoint")
+        .and_then(|e| e.get("action"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn find_comment_action_token(r: &Value, comment_id: &str, kind: &str) -> Option<String> {
+    let (btn_key, toggled, cmd_key) = match kind {
+        "like" => ("likeButton", false, "likeCommand"),
+        "unlike" => ("likeButton", true, "unlikeCommand"),
+        "dislike" => ("dislikeButton", false, "dislikeCommand"),
+        "undislike" => ("dislikeButton", true, "undislikeCommand"),
+        _ => return None,
+    };
+    for key in ["commentRenderer", "commentThreadRenderer", "commentViewModel", "commentEntityPayload", "engagementToolbarSurfaceEntityPayload"] {
+        let mut list = Vec::new();
+        find_all(r, key, &mut list);
+        for item in list {
+            if contains_comment_id(item, comment_id) {
+                if let Some(btn) = find(item, btn_key) {
+                    if let Some(act) = extract_action_in(btn, toggled) {
+                        return Some(act);
+                    }
+                }
+                if let Some(cmd) = find(item, cmd_key) {
+                    if let Some(act) = find(cmd, "performCommentActionEndpoint").and_then(|e| e.get("action")).and_then(Value::as_str) {
+                        return Some(act.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn comment_action(core: &Arc<Core>, video_id: &str, parent_id: &str, comment_id: &str, kind: &str) -> Result<Value> {
+    if video_id.len() != 11 || comment_id.is_empty() {
+        bail!("Thiếu mã video hoặc bình luận");
+    }
+    if !matches!(kind, "like" | "unlike" | "dislike" | "undislike") {
+        bail!("Thao tác bình luận không hợp lệ");
+    }
+    let is_child = !parent_id.is_empty() && parent_id != comment_id;
+    let mut cur = auth_ios_call(core, "next", json!({ "videoId": video_id })).await?;
+    let mut action: Option<String> = None;
+    let mut cont = find_comment_continuation(&cur);
+
+    for step in 0..5 {
+        if step > 0 {
+            let Some(c) = cont.take() else { break };
+            cur = auth_ios_call(core, "next", json!({ "continuation": c })).await?;
+            cont = find(&cur, "continuationCommand").and_then(|x| x.get("token")).and_then(Value::as_str).map(str::to_string);
+        }
+        if is_child {
+            if let Some(mut rep_tok) = find_replies_continuation(&cur, parent_id) {
+                for _ in 0..3 {
+                    let rep = auth_ios_call(core, "next", json!({ "continuation": rep_tok })).await?;
+                    action = find_comment_action_token(&rep, comment_id, kind);
+                    if action.is_some() {
+                        break;
+                    }
+                    let Some(next_rep) = find(&rep, "continuationCommand").and_then(|x| x.get("token")).and_then(Value::as_str) else {
+                        break;
+                    };
+                    rep_tok = next_rep.to_string();
+                }
+                if action.is_some() {
+                    break;
+                }
+            }
+        } else {
+            action = find_comment_action_token(&cur, comment_id, kind);
+            if action.is_some() {
+                break;
+            }
+        }
+    }
+
+    let Some(action) = action else {
+        bail!("Không tìm thấy bình luận trên tài khoản (có thể nằm quá xa)");
+    };
+    auth_ios_call(core, "comment/perform_comment_action", json!({ "actions": [action] })).await?;
+    Ok(json!({ "ok": true }))
+}
+
 pub async fn subscribe(core: &Arc<Core>, channel: &str, on: bool) -> Result<Value> {
     let ep = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
     tv_call(core, ep, json!({ "channelIds": [channel] })).await?;
@@ -972,5 +1088,44 @@ mod tests {
         assert_eq!(find_create_comment_params(&next_resp).as_deref(), Some("CCP_123"));
         assert_eq!(find_reply_params(&next_resp, "UgxABC").as_deref(), Some("CRP_456"));
         assert_eq!(find_reply_params(&next_resp, "OTHER"), None);
+    }
+
+    #[test]
+    fn comment_action_tokens() {
+        let page = json!({
+            "commentThreadRenderer": {
+                "comment": {
+                    "commentRenderer": {
+                        "commentId": "UgxParent",
+                        "actionButtons": {
+                            "commentActionButtonsRenderer": {
+                                "likeButton": {
+                                    "toggleButtonRenderer": {
+                                        "defaultServiceEndpoint": {"performCommentActionEndpoint": {"action": "ACT_LIKE"}},
+                                        "toggledServiceEndpoint": {"performCommentActionEndpoint": {"action": "ACT_UNLIKE"}}
+                                    }
+                                },
+                                "dislikeButton": {
+                                    "toggleButtonRenderer": {
+                                        "defaultServiceEndpoint": {"performCommentActionEndpoint": {"action": "ACT_DISLIKE"}},
+                                        "toggledServiceEndpoint": {"performCommentActionEndpoint": {"action": "ACT_UNDISLIKE"}}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "replies": {
+                    "commentRepliesRenderer": {
+                        "contents": [{"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "REP_TOK"}}}}]
+                    }
+                }
+            }
+        });
+        assert_eq!(find_replies_continuation(&page, "UgxParent").as_deref(), Some("REP_TOK"));
+        assert_eq!(find_comment_action_token(&page, "UgxParent", "like").as_deref(), Some("ACT_LIKE"));
+        assert_eq!(find_comment_action_token(&page, "UgxParent", "unlike").as_deref(), Some("ACT_UNLIKE"));
+        assert_eq!(find_comment_action_token(&page, "UgxParent", "dislike").as_deref(), Some("ACT_DISLIKE"));
+        assert_eq!(find_comment_action_token(&page, "UgxParent", "undislike").as_deref(), Some("ACT_UNDISLIKE"));
     }
 }

@@ -526,4 +526,180 @@ enum Icons {
             arrow.lineWidth = 1.8; arrow.lineCapStyle = .round; arrow.lineJoinStyle = .round; arrow.stroke()
         }
     }
+
+    static func history() -> UIImage {
+        return draw(22) { _ in
+            let c = CGPoint(x: 11.5, y: 11)
+            let arc = UIBezierPath(arcCenter: c, radius: 7.5, startAngle: -.pi * 0.8, endAngle: .pi * 1.0, clockwise: true)
+            arc.lineWidth = 1.8; arc.lineCapStyle = .round; arc.stroke()
+            let arr = UIBezierPath()
+            arr.move(to: CGPoint(x: 3.5, y: 5.5)); arr.addLine(to: CGPoint(x: 4.2, y: 9.2)); arr.addLine(to: CGPoint(x: 7.8, y: 8.6))
+            arr.lineWidth = 1.8; arr.lineCapStyle = .round; arr.lineJoinStyle = .round; arr.stroke()
+            let hand = UIBezierPath()
+            hand.move(to: CGPoint(x: 11.5, y: 7)); hand.addLine(to: CGPoint(x: 11.5, y: 11.3)); hand.addLine(to: CGPoint(x: 14.5, y: 13))
+            hand.lineWidth = 1.8; hand.lineCapStyle = .round; hand.lineJoinStyle = .round; hand.stroke()
+        }
+    }
+
+    static func arrowUpLeft() -> UIImage {
+        return draw(20) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 15, y: 15)); p.addLine(to: CGPoint(x: 5, y: 5))
+            p.move(to: CGPoint(x: 12, y: 5)); p.addLine(to: CGPoint(x: 5, y: 5)); p.addLine(to: CGPoint(x: 5, y: 12))
+            p.lineWidth = 1.8; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func sliders() -> UIImage {
+        return draw(22) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 3, y: 7)); p.addLine(to: CGPoint(x: 11, y: 7))
+            p.move(to: CGPoint(x: 15, y: 7)); p.addLine(to: CGPoint(x: 19, y: 7))
+            p.move(to: CGPoint(x: 3, y: 15)); p.addLine(to: CGPoint(x: 7, y: 15))
+            p.move(to: CGPoint(x: 11, y: 15)); p.addLine(to: CGPoint(x: 19, y: 15))
+            p.lineWidth = 1.8; p.lineCapStyle = .round; p.stroke()
+            let c1 = UIBezierPath(ovalIn: CGRect(x: 11, y: 5, width: 4, height: 4))
+            let c2 = UIBezierPath(ovalIn: CGRect(x: 7, y: 13, width: 4, height: 4))
+            c1.lineWidth = 1.8; c1.stroke()
+            c2.lineWidth = 1.8; c2.stroke()
+        }
+    }
+
+    static func speed() -> UIImage {
+        return draw(22) { _ in
+            let c = CGPoint(x: 11, y: 11)
+            let right = UIBezierPath(arcCenter: c, radius: 8, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: true)
+            right.lineWidth = 1.8; right.lineCapStyle = .round; right.stroke()
+            for a in [-0.75 * Double.pi, -0.5 * Double.pi, -0.25 * Double.pi] {
+                let sa = CGFloat(.pi + a - 0.14), ea = CGFloat(.pi + a + 0.14)
+                let seg = UIBezierPath(arcCenter: c, radius: 8, startAngle: sa, endAngle: ea, clockwise: true)
+                seg.lineWidth = 1.8; seg.lineCapStyle = .round; seg.stroke()
+            }
+            let tri = UIBezierPath()
+            tri.move(to: CGPoint(x: 9, y: 7.5)); tri.addLine(to: CGPoint(x: 15, y: 11)); tri.addLine(to: CGPoint(x: 9, y: 14.5)); tri.close()
+            tri.fill()
+        }
+    }
+
+    static func audioTrack() -> UIImage {
+        return draw(22) { _ in
+            let head = UIBezierPath(ovalIn: CGRect(x: 4.5, y: 4.5, width: 5.5, height: 5.5))
+            head.lineWidth = 1.8; head.stroke()
+            let sh = UIBezierPath()
+            sh.move(to: CGPoint(x: 3, y: 18)); sh.addQuadCurve(to: CGPoint(x: 11.5, y: 18), controlPoint: CGPoint(x: 7.25, y: 11.5))
+            sh.lineWidth = 1.8; sh.lineCapStyle = .round; sh.stroke()
+            for r: CGFloat in [4.5, 8.0] {
+                let w = UIBezierPath(arcCenter: CGPoint(x: 11.5, y: 10), radius: r, startAngle: -.pi / 4, endAngle: .pi / 4, clockwise: true)
+                w.lineWidth = 1.8; w.lineCapStyle = .round; w.stroke()
+            }
+        }
+    }
+
+    static func lock() -> UIImage {
+        return draw(22) { _ in
+            let box = UIBezierPath(roundedRect: CGRect(x: 4.5, y: 9.5, width: 13, height: 9.5), cornerRadius: 2.2)
+            box.lineWidth = 1.8; box.stroke()
+            let shackle = UIBezierPath(arcCenter: CGPoint(x: 11, y: 8.5), radius: 3.5, startAngle: .pi, endAngle: 0, clockwise: true)
+            shackle.lineWidth = 1.8; shackle.stroke()
+            UIBezierPath(ovalIn: CGRect(x: 10, y: 13, width: 2, height: 2.6)).fill()
+        }
+    }
+
+    static func headphones() -> UIImage {
+        return draw(22) { _ in
+            let arc = UIBezierPath(arcCenter: CGPoint(x: 11, y: 11.5), radius: 7, startAngle: .pi, endAngle: 0, clockwise: true)
+            arc.lineWidth = 1.8; arc.stroke()
+            let l = UIBezierPath(roundedRect: CGRect(x: 3.5, y: 11.5, width: 3.5, height: 6.5), cornerRadius: 1.5)
+            let r = UIBezierPath(roundedRect: CGRect(x: 15, y: 11.5, width: 3.5, height: 6.5), cornerRadius: 1.5)
+            l.lineWidth = 1.8; l.stroke()
+            r.lineWidth = 1.8; r.stroke()
+        }
+    }
+
+    static func repeatIcon() -> UIImage {
+        return draw(22) { _ in
+            let top = UIBezierPath()
+            top.move(to: CGPoint(x: 4, y: 10)); top.addLine(to: CGPoint(x: 4, y: 7)); top.addLine(to: CGPoint(x: 17.5, y: 7))
+            top.move(to: CGPoint(x: 15, y: 4.5)); top.addLine(to: CGPoint(x: 18, y: 7)); top.addLine(to: CGPoint(x: 15, y: 9.5))
+            top.lineWidth = 1.8; top.lineCapStyle = .round; top.lineJoinStyle = .round; top.stroke()
+            let bot = UIBezierPath()
+            bot.move(to: CGPoint(x: 18, y: 12)); bot.addLine(to: CGPoint(x: 18, y: 15)); bot.addLine(to: CGPoint(x: 4.5, y: 15))
+            bot.move(to: CGPoint(x: 7, y: 12.5)); bot.addLine(to: CGPoint(x: 4, y: 15)); bot.addLine(to: CGPoint(x: 7, y: 17.5))
+            bot.lineWidth = 1.8; bot.lineCapStyle = .round; bot.lineJoinStyle = .round; bot.stroke()
+        }
+    }
+
+    static func chapters() -> UIImage {
+        return draw(22) { c in
+            for y in [6.5, 11.0, 15.5] as [CGFloat] {
+                c.fillEllipse(in: CGRect(x: 3.5, y: y - 1.3, width: 2.6, height: 2.6))
+                let l = UIBezierPath()
+                l.move(to: CGPoint(x: 8.5, y: y)); l.addLine(to: CGPoint(x: 18.5, y: y))
+                l.lineWidth = 1.8; l.lineCapStyle = .round; l.stroke()
+            }
+        }
+    }
+
+    static func download() -> UIImage {
+        return draw(20) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 10, y: 3.5)); p.addLine(to: CGPoint(x: 10, y: 13.5))
+            p.move(to: CGPoint(x: 6, y: 9.8)); p.addLine(to: CGPoint(x: 10, y: 13.8)); p.addLine(to: CGPoint(x: 14, y: 9.8))
+            p.move(to: CGPoint(x: 4, y: 16.5)); p.addLine(to: CGPoint(x: 16, y: 16.5))
+            p.lineWidth = 1.8; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func liveChat() -> UIImage {
+        return draw(20) { c in
+            let p = UIBezierPath(roundedRect: CGRect(x: 2.5, y: 3.5, width: 15, height: 11), cornerRadius: 2.5)
+            p.lineWidth = 1.6; p.stroke()
+            let t = UIBezierPath()
+            t.move(to: CGPoint(x: 6.5, y: 14.5)); t.addLine(to: CGPoint(x: 6.5, y: 17.5)); t.addLine(to: CGPoint(x: 10, y: 14.5))
+            t.lineWidth = 1.6; t.lineJoinStyle = .round; t.stroke()
+            for x in [6.5, 10.0, 13.5] as [CGFloat] {
+                c.fillEllipse(in: CGRect(x: x - 1, y: 8, width: 2, height: 2))
+            }
+        }
+    }
+
+    static func heart(filled: Bool) -> UIImage {
+        return draw(16) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 8, y: 13.5))
+            p.addCurve(to: CGPoint(x: 2, y: 6), controlPoint1: CGPoint(x: 4, y: 10.8), controlPoint2: CGPoint(x: 2, y: 8.5))
+            p.addArc(center: CGPoint(x: 5, y: 5.5), radius: 3, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addArc(center: CGPoint(x: 11, y: 5.5), radius: 3, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addCurve(to: CGPoint(x: 8, y: 13.5), controlPoint1: CGPoint(x: 14, y: 8.5), controlPoint2: CGPoint(x: 12, y: 10.8))
+            p.close()
+            if filled { p.fill() } else { p.lineWidth = 1.5; p.stroke() }
+        }
+    }
+
+    static func pin() -> UIImage {
+        return draw(14) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 4.5, y: 2.5)); p.addLine(to: CGPoint(x: 9.5, y: 2.5))
+            p.addLine(to: CGPoint(x: 8.5, y: 7)); p.addLine(to: CGPoint(x: 10.5, y: 8.8))
+            p.addLine(to: CGPoint(x: 3.5, y: 8.8)); p.addLine(to: CGPoint(x: 5.5, y: 7)); p.close()
+            p.move(to: CGPoint(x: 7, y: 8.8)); p.addLine(to: CGPoint(x: 7, y: 12.5))
+            p.lineWidth = 1.4; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func check() -> UIImage {
+        return draw(20) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 4, y: 10.5)); p.addLine(to: CGPoint(x: 8.5, y: 15)); p.addLine(to: CGPoint(x: 16.5, y: 6))
+            p.lineWidth = 2.0; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
+
+    static func chevronRight() -> UIImage {
+        return draw(18) { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 6.5, y: 4)); p.addLine(to: CGPoint(x: 12, y: 9)); p.addLine(to: CGPoint(x: 6.5, y: 14))
+            p.lineWidth = 1.8; p.lineCapStyle = .round; p.lineJoinStyle = .round; p.stroke()
+        }
+    }
 }

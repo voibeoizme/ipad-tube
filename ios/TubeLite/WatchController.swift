@@ -78,6 +78,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let actions = UIStackView()
     private let laterButton = UIButton(type: .system)
     private let likeButton = UIButton(type: .system)
+    private let dislikeButton = UIButton(type: .system)
     private let downloadButton = UIButton(type: .system)
     private let chatButton = UIButton(type: .system)
     private var liked = false
@@ -87,6 +88,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let commentsButton = UIButton(type: .system)
     private let chaptersButton = UIButton(type: .system)
     private let audioButton = UIButton(type: .system)
+    private let contentsPanel = VideoContentsPanel()
+    private var keyboardHeight: CGFloat = 0
     private let descView = UITextView()
     private let descBox = UIView()
     private let queueTitle = UILabel()
@@ -431,16 +434,19 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         actions.axis = .horizontal
         actions.spacing = 8
         actions.alignment = .center
-        for b in [chatButton, likeButton, downloadButton, laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
+        for b in [chatButton, likeButton, dislikeButton, downloadButton, laterButton, qualityButton, speedButton, audioButton, chaptersButton, commentsButton] {
             chip(b)
             actions.addArrangedSubview(b)
         }
         laterButton.addTarget(self, action: #selector(toggleLater), for: .touchUpInside)
         likeButton.addTarget(self, action: #selector(toggleLike), for: .touchUpInside)
+        dislikeButton.addTarget(self, action: #selector(toggleDislike), for: .touchUpInside)
         downloadButton.addTarget(self, action: #selector(download), for: .touchUpInside)
         chatButton.addTarget(self, action: #selector(openChat), for: .touchUpInside)
         NotificationCenter.default.addObserver(self, selector: #selector(downloadsChanged), name: .downloadsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applyVolume), name: .volumeSettingChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         playerView.endScreen.onOpen = { [weak self] c in self?.openEndCard(c) }
         playerView.upNext.onPlay = { [weak self] in self?.playUpNext() }
         playerView.upNext.onCancel = { [weak self] in
@@ -502,8 +508,26 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         stack.setCustomSpacing(18, after: relatedStack)
         comments.onSeek = { [weak self] t in self?.seek(to: t) }
         comments.onLayout = { [weak self] in self?.view.setNeedsLayout() }
-        comments.onCompose = { [weak self] in self?.promptComment() }
-        comments.onReply = { [weak self] cid, author, row in self?.promptReply(commentId: cid, author: author, row: row) }
+        comments.onToast = { [weak self] msg in
+            guard let self = self else { return }
+            toast(self, msg)
+        }
+        comments.onFocusInput = { [weak self] input in
+            guard let self = self else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                let rect = input.convert(input.bounds, to: self.scroll)
+                self.scroll.scrollRectToVisible(rect.insetBy(dx: 0, dy: -20), animated: true)
+            }
+        }
+        comments.onPostComment = { [weak self] text, done in
+            self?.postComment(text: text, done: done)
+        }
+        comments.onPostReply = { [weak self] parentId, text, done in
+            self?.postReply(parentId: parentId, text: text, done: done)
+        }
+        comments.onCommentAction = { [weak self] parentId, commentId, kind, done in
+            self?.performCommentAction(parentId: parentId, commentId: commentId, kind: kind, done: done)
+        }
         comments.onReplies = { [weak self] r, c in
             let vc = CommentsController(replies: r, parent: c)
             vc.onSeek = { t in
@@ -512,6 +536,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             }
             RootController.shared?.minimizeAndPush(vc)
         }
+        contentsPanel.isHidden = true
+        contentsPanel.onSeek = { [weak self] t in self?.seek(to: t, scrollTop: false) }
+        contentsPanel.onClose = { [weak self] in self?.hideContentsPanel() }
+        view.insertSubview(contentsPanel, belowSubview: miniVideoCover)
+        scroll.keyboardDismissMode = .interactive
         scroll.delegate = self
         relatedTitle.text = "Video liên quan"
 
@@ -579,9 +608,13 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private func chip(_ b: UIButton) {
         b.backgroundColor = Theme.card
         b.layer.cornerRadius = 16
-        b.contentEdgeInsets = UIEdgeInsets(top: 7, left: 14, bottom: 7, right: 14)
-        b.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        b.contentEdgeInsets = UIEdgeInsets(top: 7, left: 13, bottom: 7, right: 13)
+        b.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 5)
+        b.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        b.imageView?.contentMode = .scaleAspectFit
+        b.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
         b.setTitleColor(Theme.text, for: .normal)
+        b.tintColor = Theme.text
     }
 
     override func viewWillLayoutSubviews() {
@@ -591,6 +624,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             topBar.isHidden = true
             scroll.isHidden = true
             sideScroll.isHidden = true
+            contentsPanel.isHidden = true
             segBar.isHidden = true
             chapterLine.isHidden = true
             overlay.isHidden = true
@@ -637,6 +671,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             playerView.bottomInset = inset + rowH + barH
             scroll.isHidden = true
             chapterLine.alpha = 0
+            if !contentsPanel.isHidden {
+                let pw = min(380, b.width * 0.44)
+                let py = max(top, 16)
+                contentsPanel.frame = CGRect(x: b.width - pw - 12, y: py, width: pw, height: max(200, b.height - py - max(bottom, 12)))
+            }
             return
         }
         topBar.isHidden = false
@@ -673,7 +712,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         chapterLine.frame = CGRect(x: 0, y: ph + barH, width: leftW, height: chH)
 
         scroll.frame = CGRect(x: m, y: host.frame.maxY, width: leftW, height: b.height - host.frame.maxY)
-        scroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0)
+        scroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: keyboardHeight, right: 0)
+        scroll.scrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottom + keyboardHeight, right: 0)
         let sz = stack.systemLayoutSizeFitting(CGSize(width: leftW, height: 0),
                                                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
         stack.frame = CGRect(x: 0, y: 0, width: leftW, height: sz.height)
@@ -685,6 +725,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
             side.frame = CGRect(x: 0, y: 12, width: sideW, height: ss.height)
             sideScroll.contentSize = CGSize(width: sideW, height: side.frame.maxY + 24 + bottom)
+            if !contentsPanel.isHidden {
+                contentsPanel.frame = CGRect(x: m * 2 + leftW, y: topBarH + 12, width: sideW, height: max(200, b.height - topBarH - 12 - max(bottom, 12)))
+            }
+        } else if !contentsPanel.isHidden {
+            contentsPanel.frame = CGRect(x: 12, y: host.frame.maxY + 8, width: max(200, b.width - 24), height: max(200, b.height - host.frame.maxY - 8 - max(bottom, 12)))
         }
     }
 
@@ -735,6 +780,9 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private func load(_ v: Video, start: Double?) {
         saveProgress(force: true)
         reportProgress(stop: true)
+        view.endEditing(true)
+        contentsPanel.isHidden = true
+        playerView.isLocked = false
         comments.clear()
         video = v
         liked = false
@@ -946,12 +994,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             parts.append(m)
         } else if !video.meta.isEmpty { parts.append(video.meta) }
         if let v = votes, let likes = (v["likes"] as? NSNumber)?.doubleValue, let dis = (v["dislikes"] as? NSNumber)?.doubleValue {
-            parts.append("👍 \(Fmt.count(likes))  👎 \(Fmt.count(dis))")
+            parts.append("\(Fmt.count(likes)) thích · \(Fmt.count(dis)) không thích")
         } else if let likes = (details["likes"] as? NSNumber)?.doubleValue, likes > 0 {
-            parts.append("👍 \(Fmt.count(likes))")
+            parts.append("\(Fmt.count(likes)) lượt thích")
         }
         if let full = segments.first(where: { ($0["action"] as? String) == "full" }) {
-            parts.append("⚠︎ Toàn bộ video: \(full["name"] as? String ?? "")")
+            parts.append("Toàn bộ video: \(full["name"] as? String ?? "")")
         }
         metaLabel.text = parts.joined(separator: " · ")
         var ch = video.channel ?? ""
@@ -978,7 +1026,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         renderedQueueSig = sig
         queueStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if queue.count > 1 {
-            queueTitle.text = "Hàng chờ · \(queueIndex + 1)/\(queue.count)" + (loop ? " · 🔁" : "")
+            queueTitle.text = "Hàng chờ · \(queueIndex + 1)/\(queue.count)" + (loop ? " · Đang lặp" : "")
             for (i, v) in queue.enumerated().dropFirst(queueIndex + 1).prefix(10) {
                 let row = RelatedRow(video: v)
                 row.tag = i
@@ -1010,19 +1058,38 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         subButton.setTitleColor(subbed ? Theme.text : .white, for: .normal)
         subButton.isHidden = (video.channelId ?? "").count != 24
         likeButton.isHidden = !Account.shared.signedIn
-        chatButton.setTitle("💬 Trò chuyện trực tiếp", for: .normal)
+        dislikeButton.isHidden = !Account.shared.signedIn
+        chatButton.setImage(Icons.liveChat(), for: .normal)
+        chatButton.setTitle("Trò chuyện", for: .normal)
         chatButton.isHidden = !video.live
         let dl = Downloads.shared
-        downloadButton.setTitle(dl.entry(video.id) != nil ? "✓ Đã tải" : dl.isActive(video.id) ? "⬇︎ Đang tải…" : "⬇︎ Tải xuống", for: .normal)
+        let savedOffline = dl.entry(video.id) != nil
+        downloadButton.setImage(savedOffline ? Icons.check() : Icons.download(), for: .normal)
+        downloadButton.setTitle(savedOffline ? "Đã tải" : dl.isActive(video.id) ? "Đang tải…" : "Tải xuống", for: .normal)
         downloadButton.isHidden = video.live
-        likeButton.setTitle(liked ? "👍 Đã thích" : "👍 Thích", for: .normal)
-        laterButton.setTitle(Library.shared.isLater(video.id) ? "✓ Xem sau" : "+ Xem sau", for: .normal)
-        qualityButton.setTitle("Chất lượng: \(quality)p", for: .normal)
+        likeButton.setImage(Icons.thumbUp(filled: liked), for: .normal)
+        likeButton.setTitle(liked ? "Đã thích" : "Thích", for: .normal)
+        likeButton.tintColor = liked ? UIColor(hex: 0x3ea6ff) : Theme.text
+        likeButton.setTitleColor(liked ? UIColor(hex: 0x3ea6ff) : Theme.text, for: .normal)
+        dislikeButton.setImage(Icons.thumbDown(filled: disliked), for: .normal)
+        dislikeButton.setTitle("Không thích", for: .normal)
+        dislikeButton.tintColor = disliked ? UIColor(hex: 0x3ea6ff) : Theme.text
+        dislikeButton.setTitleColor(disliked ? UIColor(hex: 0x3ea6ff) : Theme.text, for: .normal)
+        let savedLater = Library.shared.isLater(video.id)
+        laterButton.setImage(Icons.bookmark(filled: savedLater), for: .normal)
+        laterButton.setTitle(savedLater ? "Đã lưu" : "Lưu", for: .normal)
+        qualityButton.setImage(Icons.sliders(), for: .normal)
+        qualityButton.setTitle("\(quality)p", for: .normal)
         qualityButton.isHidden = audioOnly
-        speedButton.setTitle("Tốc độ: \(String(format: "%g", speed))x", for: .normal)
-        audioButton.setTitle(audioOnly ? "🎧 Đang chỉ nghe" : "🎧 Chỉ nghe", for: .normal)
-        chaptersButton.setTitle("Chương (\(chapters.count))", for: .normal)
-        chaptersButton.isHidden = chapters.isEmpty
+        speedButton.setImage(Icons.speed(), for: .normal)
+        speedButton.setTitle("\(String(format: "%g", speed))x", for: .normal)
+        audioButton.setImage(Icons.headphones(), for: .normal)
+        audioButton.setTitle(audioOnly ? "Đang chỉ nghe" : "Chỉ nghe", for: .normal)
+        audioButton.tintColor = audioOnly ? UIColor(hex: 0x3ea6ff) : Theme.text
+        audioButton.setTitleColor(audioOnly ? UIColor(hex: 0x3ea6ff) : Theme.text, for: .normal)
+        chaptersButton.setImage(Icons.chapters(), for: .normal)
+        chaptersButton.setTitle(chapters.isEmpty ? "Bản chép lời" : "Phân cảnh (\(chapters.count))", for: .normal)
+        chaptersButton.isHidden = false
         let n = (details["commentCount"] as? NSNumber)?.doubleValue
         commentsButton.setTitle("Bình luận" + (n.map { " (\(Fmt.count($0)))" } ?? ""), for: .normal)
         commentsButton.isHidden = true // bình luận đã hiện sẵn trong trang
@@ -1183,17 +1250,19 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     }
 
     @objc private func showChapters() {
-        let a = UIAlertController(title: "Chương", message: nil, preferredStyle: .actionSheet)
-        let now = player.currentTime().seconds
-        for (i, c) in chapters.enumerated() {
-            let next = i + 1 < chapters.count ? chapters[i + 1].t : .infinity
-            let mark = (now >= c.t && now < next) ? "▶︎ " : ""
-            a.addAction(UIAlertAction(title: "\(mark)\(Fmt.duration(max(c.t, 0.5)))  \(c.title)", style: .default) { [weak self] _ in
-                self?.seek(to: c.t)
-            })
-        }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        present(sheet: a, from: chaptersButton)
+        openContentsPanel(preferTranscript: chapters.isEmpty)
+    }
+
+    private func openContentsPanel(preferTranscript: Bool = false) {
+        let cur = player.currentTime().seconds
+        contentsPanel.configure(videoId: video.id, chapters: chapters, currentTime: cur.isFinite ? cur : lastPos, preferTranscript: preferTranscript)
+        contentsPanel.isHidden = false
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+    }
+
+    private func hideContentsPanel() {
+        contentsPanel.isHidden = true
     }
 
     @objc private func moreMenu(_ sender: Any) {
@@ -1427,89 +1496,143 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                                  rate: Double(player.rate), hasNext: hasNext, hasPrev: hasPrev, force: force)
     }
 
-    private func promptComment() {
-        guard Account.shared.signedIn else { toast(self, "Đăng nhập để bình luận"); return }
-        let a = UIAlertController(title: "Bình luận mới", message: nil, preferredStyle: .alert)
-        a.addTextField { tf in
-            tf.placeholder = "Viết bình luận…"
-            tf.autocapitalizationType = .sentences
+    @objc private func keyboardChanged(_ n: Notification) {
+        guard let endFrame = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
+        let local = view.convert(endFrame, from: nil)
+        let overlap = n.name == UIResponder.keyboardWillHideNotification ? 0 : max(0, view.bounds.maxY - local.minY)
+        keyboardHeight = overlap
+        let dur = (n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+        UIView.animate(withDuration: dur) {
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
         }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))
-        a.addAction(UIAlertAction(title: "Gửi", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            let text = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
-            let id = self.video.id
-            Core.shared.call("comment_post", ["id": id, "text": text]) { [weak self] r in
-                guard let self = self, self.video.id == id else { return }
-                switch r {
-                case .success:
-                    self.comments.prependLocalComment(text: text)
-                    toast(self, "Đã gửi bình luận")
-                case .failure(let e):
-                    toast(self, "Không gửi được: \(e.message)")
-                }
-            }
-        })
-        present(a, animated: true)
     }
 
-    private func promptReply(commentId: String, author: String, row: CommentView) {
-        guard Account.shared.signedIn else { toast(self, "Đăng nhập để trả lời bình luận"); return }
-        let title = author.isEmpty ? "Trả lời bình luận" : "Trả lời \(author)"
-        let a = UIAlertController(title: title, message: nil, preferredStyle: .alert)
-        a.addTextField { tf in
-            tf.placeholder = "Viết câu trả lời…"
-            tf.autocapitalizationType = .sentences
+    private func postComment(text: String, done: @escaping (String?) -> Void) {
+        guard Account.shared.signedIn else {
+            toast(self, "Đăng nhập để bình luận")
+            done(nil)
+            return
         }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel))
-        a.addAction(UIAlertAction(title: "Gửi", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            let text = (a.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
-            let vid = self.video.id
-            Core.shared.call("comment_reply", ["videoId": vid, "commentId": commentId, "text": text]) { [weak self] r in
-                guard let self = self, self.video.id == vid else { return }
-                switch r {
-                case .success:
-                    row.appendLocalReply(text: text)
-                    toast(self, "Đã gửi trả lời")
-                case .failure(let e):
-                    toast(self, "Không trả lời được: \(e.message)")
-                }
+        let id = video.id
+        Core.shared.call("comment_post", ["id": id, "text": text]) { [weak self] r in
+            guard let self = self, self.video.id == id else { done(nil); return }
+            switch r {
+            case .success(let val):
+                let cid = (val as? [String: Any])?["id"] as? String ?? ""
+                toast(self, "Đã gửi bình luận")
+                done(cid)
+            case .failure(let e):
+                toast(self, "Không gửi được: \(e.message)")
+                done(nil)
             }
-        })
-        present(a, animated: true)
+        }
     }
 
+    private func postReply(parentId: String, text: String, done: @escaping (Bool) -> Void) {
+        guard Account.shared.signedIn else {
+            toast(self, "Đăng nhập để trả lời bình luận")
+            done(false)
+            return
+        }
+        let vid = video.id
+        Core.shared.call("comment_reply", ["videoId": vid, "commentId": parentId, "text": text]) { [weak self] r in
+            guard let self = self, self.video.id == vid else { done(false); return }
+            switch r {
+            case .success:
+                toast(self, "Đã gửi trả lời")
+                done(true)
+            case .failure(let e):
+                toast(self, "Không trả lời được: \(e.message)")
+                done(false)
+            }
+        }
+    }
+
+    private func performCommentAction(parentId: String, commentId: String, kind: String, done: @escaping (Bool) -> Void) {
+        let vid = video.id
+        Core.shared.call("comment_action", ["videoId": vid, "parentId": parentId, "commentId": commentId, "kind": kind]) { [weak self] r in
+            guard let self = self, self.video.id == vid else { done(false); return }
+            switch r {
+            case .success:
+                done(true)
+            case .failure(let e):
+                toast(self, "Không thực hiện được: \(e.message)")
+                done(false)
+            }
+        }
+    }
+
+    private func qualityItems() -> [DarkSheetItem] {
+        let list = qualities.isEmpty ? [360, 480, 720, 1080] : qualities.filter { $0 <= 1080 }
+        return list.reversed().map { q in
+            DarkSheetItem(title: "\(q)p" + (q == 720 ? " (Mượt nhất cho iPad Air 1)" : ""), selected: q == quality) { [weak self] in
+                guard let self = self else { return }
+                self.quality = q
+                Library.shared.quality = q
+                let t = self.player.currentTime().seconds
+                if t.isFinite && t > 1 { self.resumeAt = t }
+                self.updateButtons()
+                self.startPlayback()
+            }
+        }
+    }
+
+    private func speedItems() -> [DarkSheetItem] {
+        return ([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as [Float]).map { s in
+            DarkSheetItem(title: s == 1 ? "Chuẩn (1x)" : String(format: "%gx", s), selected: abs(s - speed) < 0.01) { [weak self] in
+                self?.setSpeed(s, remember: true)
+            }
+        }
+    }
 
     private func playerSettings(from v: UIView) {
-        let a = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        a.addAction(UIAlertAction(title: "Chất lượng · \(quality)p", style: .default) { [weak self] _ in
-            self?.sheetAnchor = v
-            self?.chooseQuality()
+        let sheet = DarkSheetController(items: [])
+        var items: [DarkSheetItem] = []
+        if !audioOnly {
+            items.append(DarkSheetItem(icon: Icons.sliders(), title: "Chất lượng", detail: "\(quality)p",
+                                       hasDisclosure: true, dismissOnSelect: false) { [weak self, weak sheet] in
+                guard let self = self, let sheet = sheet else { return }
+                sheet.push(title: "Chất lượng", items: self.qualityItems())
+            })
+        }
+        items.append(DarkSheetItem(icon: Icons.speed(), title: "Tốc độ phát", detail: String(format: "%gx", speed),
+                                   hasDisclosure: true, dismissOnSelect: false) { [weak self, weak sheet] in
+            guard let self = self, let sheet = sheet else { return }
+            sheet.push(title: "Tốc độ phát", items: self.speedItems())
         })
-        a.addAction(UIAlertAction(title: "Tốc độ phát · " + String(format: "%gx", speed), style: .default) { [weak self] _ in
-            self?.sheetAnchor = v
-            self?.chooseSpeed()
+        if playerView.hasSubtitles {
+            items.append(DarkSheetItem(icon: Icons.cc(), title: "Phụ đề", detail: playerView.currentSubtitleName,
+                                       hasDisclosure: true, dismissOnSelect: false) { [weak self, weak sheet] in
+                guard let self = self, let sheet = sheet else { return }
+                sheet.push(title: "Phụ đề", items: self.playerView.subtitleSheetItems {})
+            })
+        }
+        if playerView.hasMultipleAudioTracks {
+            items.append(DarkSheetItem(icon: Icons.audioTrack(), title: "Bản âm thanh", detail: playerView.currentAudioName,
+                                       hasDisclosure: true, dismissOnSelect: false) { [weak self, weak sheet] in
+                guard let self = self, let sheet = sheet else { return }
+                sheet.push(title: "Bản âm thanh", items: self.playerView.audioSheetItems {})
+            })
+        }
+        items.append(DarkSheetItem(icon: Icons.lock(), title: "Khoá màn hình") { [weak self] in
+            self?.playerView.isLocked = true
         })
-        a.addAction(UIAlertAction(title: audioOnly ? "Xem cả hình" : "Chỉ nghe tiếng", style: .default) { [weak self] _ in
+        items.append(DarkSheetItem(icon: Icons.headphones(), title: audioOnly ? "Xem cả hình" : "Chỉ nghe tiếng",
+                                   detail: audioOnly ? "Đang bật" : nil) { [weak self] in
             self?.toggleAudio()
         })
-        a.addAction(UIAlertAction(title: loop ? "Tắt lặp lại" : "Lặp lại video", style: .default) { [weak self] _ in
+        items.append(DarkSheetItem(icon: Icons.repeatIcon(), title: "Lặp lại video",
+                                   detail: loop ? "Đang bật" : "Tắt") { [weak self] in
             self?.loop.toggle()
             self?.renderInfo()
         })
-        if !chapters.isEmpty {
-            a.addAction(UIAlertAction(title: "Chương", style: .default) { [weak self] _ in
-                self?.sheetAnchor = v
-                self?.showChapters()
-            })
-        }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        a.popoverPresentationController?.sourceView = v
-        a.popoverPresentationController?.sourceRect = v.bounds
-        present(a, animated: true, completion: nil)
+        items.append(DarkSheetItem(icon: Icons.chapters(), title: chapters.isEmpty ? "Bản chép lời" : "Trong video này",
+                                   detail: chapters.isEmpty ? nil : "\(chapters.count) mục",
+                                   hasDisclosure: true) { [weak self] in
+            self?.openContentsPanel(preferTranscript: self?.chapters.isEmpty ?? true)
+        })
+        present(DarkSheetController(items: items), animated: true)
     }
 
     // MARK: Phát
@@ -1610,6 +1733,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             let text = "•  \(title)  ›"
             if chapterLine.title(for: .normal) != text { chapterLine.setTitle(text, for: .normal) }
         }
+        if !contentsPanel.isHidden { contentsPanel.updateTime(t) }
         var mute = false
         var ask: [String: Any]?
         for s in segments {
@@ -1800,21 +1924,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     }
 
     @objc private func chooseQuality() {
-        let list = qualities.isEmpty ? [360, 480, 720, 1080] : qualities.filter { $0 <= 1080 }
-        let a = UIAlertController(title: "Chất lượng", message: "iPad Air 1 xem mượt nhất ở 720p.", preferredStyle: .actionSheet)
-        for q in list.reversed() {
-            a.addAction(UIAlertAction(title: "\(q)p" + (q == quality ? " ✓" : ""), style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                self.quality = q
-                Library.shared.quality = q
-                let t = self.player.currentTime().seconds
-                if t.isFinite && t > 1 { self.resumeAt = t }
-                self.updateButtons()
-                self.startPlayback()
-            })
-        }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        present(sheet: a, from: qualityButton)
+        present(DarkSheetController(title: "Chất lượng", items: qualityItems()), animated: true)
     }
 
     private func setSpeed(_ s: Float, remember: Bool) {
@@ -1825,16 +1935,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     }
 
     @objc private func chooseSpeed() {
-        let a = UIAlertController(title: "Tốc độ phát",
-                                  message: Library.shared.speedPerChannel ? "Tốc độ được nhớ riêng cho kênh này." : nil,
-                                  preferredStyle: .actionSheet)
-        for s: Float in [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] {
-            a.addAction(UIAlertAction(title: String(format: "%gx", s) + (s == speed ? " ✓" : ""), style: .default) { [weak self] _ in
-                self?.setSpeed(s, remember: true)
-            })
-        }
-        a.addAction(UIAlertAction(title: "Huỷ", style: .cancel, handler: nil))
-        present(sheet: a, from: speedButton)
+        present(DarkSheetController(title: "Tốc độ phát", items: speedItems()), animated: true)
     }
 
     private func present(sheet a: UIAlertController, from v: UIView) {

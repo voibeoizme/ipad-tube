@@ -133,9 +133,11 @@ final class SearchController: VideoGridController, UISearchBarDelegate, UITableV
         suggestTable.dataSource = self
         suggestTable.delegate = self
         suggestTable.backgroundColor = Theme.bg
-        suggestTable.separatorColor = Theme.line
+        suggestTable.separatorStyle = .none
+        suggestTable.rowHeight = 48
         suggestTable.keyboardDismissMode = .onDrag
         suggestTable.tableFooterView = UIView()
+        suggestTable.register(SearchSuggestCell.self, forCellReuseIdentifier: "sg")
         suggestTable.isHidden = true
         view.addSubview(suggestTable)
         showMessage("Gõ từ khoá, hoặc dán link video, kênh, playlist YouTube.")
@@ -195,16 +197,24 @@ final class SearchController: VideoGridController, UISearchBarDelegate, UITableV
     }
 
     func tableView(_ tv: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
-        let c = UITableViewCell(style: .default, reuseIdentifier: nil)
-        c.backgroundColor = Theme.bg
         if ip.row == suggestions.count {
+            let c = UITableViewCell(style: .default, reuseIdentifier: nil)
+            c.backgroundColor = Theme.bg
             c.textLabel?.text = "Xoá lịch sử tìm kiếm"
+            c.textLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
             c.textLabel?.textColor = Theme.accent
             return c
         }
-        let isHistory = Library.shared.searches.contains(suggestions[ip.row])
-        c.textLabel?.text = (isHistory ? "🕘  " : "🔍  ") + suggestions[ip.row]
-        c.textLabel?.textColor = Theme.text
+        let c = tv.dequeueReusableCell(withIdentifier: "sg", for: ip) as! SearchSuggestCell
+        let text = suggestions[ip.row]
+        let isHistory = Library.shared.searches.contains(text)
+        c.configure(text: text, query: bar.text ?? "", isHistory: isHistory)
+        c.onInsert = { [weak self] in
+            guard let self = self else { return }
+            self.bar.text = text
+            self.updateSuggestions(text)
+            self.bar.becomeFirstResponder()
+        }
         return c
     }
 
@@ -688,4 +698,63 @@ final class LibraryController: VideoGridController {
     }
 
     @objc private func openAccount() { Account.open(from: navigationController) }
+}
+
+private final class SearchSuggestCell: UITableViewCell {
+    private let iconView = UIImageView()
+    private let label = UILabel()
+    private let insertBtn = UIButton(type: .custom)
+    var onInsert: (() -> Void)?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = Theme.bg
+        let sel = UIView()
+        sel.backgroundColor = Theme.card
+        selectedBackgroundView = sel
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = Theme.text
+        label.font = UIFont.systemFont(ofSize: 15.5)
+        label.textColor = Theme.text
+        insertBtn.setImage(Icons.arrowUpLeft(), for: .normal)
+        insertBtn.tintColor = Theme.sub
+        insertBtn.addTarget(self, action: #selector(insertTap), for: .touchUpInside)
+        [iconView, label, insertBtn].forEach { contentView.addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func insertTap() { onInsert?() }
+
+    func configure(text: String, query: String, isHistory: Bool) {
+        iconView.image = isHistory ? Icons.history() : Icons.search()
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let lower = text.lowercased()
+        if !q.isEmpty, lower.hasPrefix(q), text.count > q.count {
+            let a = NSMutableAttributedString(string: String(text.prefix(q.count)), attributes: [
+                .font: UIFont.systemFont(ofSize: 15.5, weight: .regular),
+                .foregroundColor: Theme.text,
+            ])
+            a.append(NSAttributedString(string: String(text.dropFirst(q.count)), attributes: [
+                .font: UIFont.systemFont(ofSize: 15.5, weight: .semibold),
+                .foregroundColor: Theme.text,
+            ]))
+            label.attributedText = a
+        } else {
+            label.attributedText = nil
+            label.text = text
+            label.font = UIFont.systemFont(ofSize: 15.5, weight: isHistory ? .regular : .medium)
+            label.textColor = Theme.text
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = contentView.bounds.width, h = contentView.bounds.height
+        iconView.frame = CGRect(x: 16, y: (h - 20) / 2, width: 20, height: 20)
+        insertBtn.frame = CGRect(x: w - 48, y: 0, width: 44, height: h)
+        label.frame = CGRect(x: 52, y: 0, width: max(0, insertBtn.frame.minX - 58), height: h)
+    }
 }

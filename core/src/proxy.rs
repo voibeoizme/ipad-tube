@@ -576,16 +576,35 @@ pub fn rewrite_master(text: &str, base: &Url, id: &str, q: u32) -> String {
             .iter()
             .filter(|m| attr(m, "TYPE") == Some("AUDIO") && attr(m, "GROUP-ID") == Some(group))
             .collect();
-        let audio = in_group
+        let primary_idx = in_group
             .iter()
-            .find(|m| m.contains("acont=original") || m.contains("acont%3Doriginal"))
-            .or_else(|| in_group.iter().find(|m| attr(m, "DEFAULT") == Some("YES")))
-            .or_else(|| in_group.first());
-        if let Some(m) = audio {
-            // chỉ còn một luồng tiếng: đặt làm mặc định
-            let m = m.replace("DEFAULT=NO", "DEFAULT=YES").replace("AUTOSELECT=NO", "AUTOSELECT=YES");
+            .position(|m| m.contains("acont=original") || m.contains("acont%3Doriginal"))
+            .or_else(|| in_group.iter().position(|m| attr(m, "DEFAULT") == Some("YES")))
+            .unwrap_or(0);
+        let mut seen_names: Vec<String> = Vec::new();
+        let mut emit_audio = |m: &str, primary: bool| {
+            let name = attr(m, "NAME").unwrap_or("").to_string();
+            if !name.is_empty() && seen_names.iter().any(|n| n == &name) {
+                return;
+            }
+            if !name.is_empty() {
+                seen_names.push(name);
+            }
+            let m = if primary {
+                m.replace("DEFAULT=NO", "DEFAULT=YES").replace("AUTOSELECT=NO", "AUTOSELECT=YES")
+            } else {
+                m.replace("DEFAULT=YES", "DEFAULT=NO").replace("AUTOSELECT=YES", "AUTOSELECT=NO")
+            };
             out.push('\n');
             out.push_str(&rewrite_uri_attr(&m, |u| format!("/hlsm/{id}?u={}", enc(&abs(base, u)))));
+        };
+        if let Some(m) = in_group.get(primary_idx) {
+            emit_audio(m, true);
+        }
+        for (i, m) in in_group.iter().enumerate() {
+            if i != primary_idx {
+                emit_audio(m, false);
+            }
         }
     }
     out.push('\n');
@@ -1007,12 +1026,16 @@ https://manifest.googlevideo.com/a/240/index.m3u8\n\
     #[test]
     fn master_one_audio() {
         let txt = "#EXTM3U\n\
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",DEFAULT=NO,URI=\"/dub.m3u8\"\n\
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"vi\",DEFAULT=NO,URI=\"/orig/acont=original/x.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",DEFAULT=YES,AUTOSELECT=YES,URI=\"/dub.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",DEFAULT=NO,AUTOSELECT=NO,URI=\"/dub2.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Vietnamese (original)\",DEFAULT=NO,AUTOSELECT=NO,URI=\"/orig/acont=original/x.m3u8\"\n\
 #EXT-X-STREAM-INF:BANDWIDTH=3000000,CODECS=\"avc1.4d401f\",RESOLUTION=1280x720,AUDIO=\"a\"\n/v.m3u8\n";
         let base = Url::parse("https://manifest.googlevideo.com/x").unwrap();
         let out = rewrite_master(txt, &base, "abcdefghijk", 720);
-        assert!(out.contains("acont%3Doriginal") && !out.contains("dub.m3u8") && out.contains("DEFAULT=YES"));
+        assert!(out.contains("acont%3Doriginal"));
+        assert!(out.contains("NAME=\"Vietnamese (original)\",DEFAULT=YES,AUTOSELECT=YES"));
+        assert!(out.contains("NAME=\"English\",DEFAULT=NO,AUTOSELECT=NO"));
+        assert!(!out.contains("dub2.m3u8"));
     }
 
     #[test]
