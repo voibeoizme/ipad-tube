@@ -432,4 +432,17 @@ enum Icons {
             p.fill()
         }
     }
+
+    static func expandPlayer() -> UIImage {
+        return draw(24) { _ in
+            let outer = UIBezierPath(roundedRect: CGRect(x: 3, y: 4.5, width: 18, height: 15), cornerRadius: 2.5)
+            outer.lineWidth = 1.8; outer.stroke()
+            UIBezierPath(roundedRect: CGRect(x: 6, y: 7.5, width: 6, height: 4.5), cornerRadius: 1).fill()
+            let arrow = UIBezierPath()
+            arrow.move(to: CGPoint(x: 13.5, y: 12.5)); arrow.addLine(to: CGPoint(x: 18, y: 16.5))
+            arrow.move(to: CGPoint(x: 14.5, y: 16.5)); arrow.addLine(to: CGPoint(x: 18, y: 16.5))
+            arrow.addLine(to: CGPoint(x: 18, y: 13))
+            arrow.lineWidth = 1.8; arrow.lineCapStyle = .round; arrow.lineJoinStyle = .round; arrow.stroke()
+        }
+    }
 }

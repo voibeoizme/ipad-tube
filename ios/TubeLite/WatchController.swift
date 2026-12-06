@@ -25,10 +25,18 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     private let miniBar = UIView()
     private let miniTitle = UILabel()
     private let miniChannel = UILabel()
-    private let miniPlay = UIButton(type: .custom)
+    private let miniVideoCover = UIView()
+    private let miniControls = UIView()
+    private let miniScrim = UIView()
+    private let miniExpand = UIButton(type: .custom)
     private let miniClose = UIButton(type: .custom)
+    private let miniPlay = UIButton(type: .custom)
+    private let miniNext = UIButton(type: .custom)
+    private let miniTime = UILabel()
+    private let miniTrack = UIView()
     private let miniProgress = UIView()
-    private let miniLine = UIView()
+    private var miniControlsShown = true
+    private var miniHideTimer: Timer?
 
     private let player = AVPlayer()
     private lazy var playerView = PlayerView(player: player)
@@ -148,6 +156,7 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         if let t = timeObs { player.removeTimeObserver(t) }
         if let t = fastObs { player.removeTimeObserver(t) }
         stallTimer?.invalidate()
+        miniHideTimer?.invalidate()
         if isViewLoaded { playerView.upNext.stop() }
         loader.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -174,10 +183,17 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             playerView.isFullscreen = false
             UIApplication.shared.isStatusBarHidden = false
         }
+        view.backgroundColor = on ? Theme.card : Theme.bg
         playerView.hideOtherVideos()
         playerView.controls.isHidden = on
         playerView.isUserInteractionEnabled = !on
-        if !on {
+        miniVideoCover.isHidden = !on
+        miniBar.isHidden = !on
+        if on {
+            showMiniControls(autoHide: player.rate > 0)
+        } else {
+            miniHideTimer?.invalidate()
+            miniHideTimer = nil
             segBar.isHidden = false
             chapterLine.isHidden = chapters.isEmpty
             overlay.isHidden = (overlayLabel.text == nil)
@@ -209,6 +225,8 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         saveProgress(force: true)
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         NowPlaying.shared.clear()
+        miniHideTimer?.invalidate()
+        miniHideTimer = nil
         stallTimer?.invalidate()
         stallTimer = nil
         if isViewLoaded { playerView.upNext.stop() }
@@ -240,19 +258,11 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
         miniBar.backgroundColor = Theme.card
         miniBar.isHidden = true
-        miniTitle.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        miniTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         miniTitle.textColor = Theme.text
         miniChannel.font = UIFont.systemFont(ofSize: 12)
         miniChannel.textColor = Theme.sub
-        miniPlay.setImage(Icons.play(), for: .normal)
-        miniPlay.tintColor = Theme.text
-        miniPlay.addTarget(self, action: #selector(miniPlayTap), for: .touchUpInside)
-        miniClose.setImage(Icons.close(), for: .normal)
-        miniClose.tintColor = Theme.sub
-        miniClose.addTarget(self, action: #selector(miniCloseTap), for: .touchUpInside)
-        miniProgress.backgroundColor = Theme.accent
-        miniLine.backgroundColor = Theme.line
-        [miniTitle, miniChannel, miniPlay, miniClose, miniProgress, miniLine].forEach { miniBar.addSubview($0) }
+        [miniTitle, miniChannel].forEach { miniBar.addSubview($0) }
         let miniTap = UITapGestureRecognizer(target: self, action: #selector(expandTap))
         miniTap.delegate = self
         miniBar.addGestureRecognizer(miniTap)
@@ -338,6 +348,39 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
         side.spacing = 10
         sideScroll.addSubview(side)
         view.addSubview(sideScroll)
+
+        miniVideoCover.isHidden = true
+        miniVideoCover.backgroundColor = .clear
+        miniScrim.backgroundColor = UIColor(white: 0, alpha: 0.32)
+        miniScrim.isUserInteractionEnabled = false
+        miniExpand.setImage(Icons.expandPlayer(), for: .normal)
+        miniExpand.tintColor = .white
+        miniExpand.addTarget(self, action: #selector(expandTap), for: .touchUpInside)
+        miniClose.setImage(Icons.close(), for: .normal)
+        miniClose.tintColor = .white
+        miniClose.addTarget(self, action: #selector(miniCloseTap), for: .touchUpInside)
+        miniPlay.setImage(Icons.play(), for: .normal)
+        miniPlay.tintColor = .white
+        miniPlay.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        miniPlay.layer.cornerRadius = 24
+        miniPlay.addTarget(self, action: #selector(miniPlayTap), for: .touchUpInside)
+        miniNext.setImage(Icons.next(), for: .normal)
+        miniNext.tintColor = .white
+        miniNext.addTarget(self, action: #selector(miniNextTap), for: .touchUpInside)
+        miniTime.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        miniTime.textColor = .white
+        miniTime.shadowColor = UIColor(white: 0, alpha: 0.75)
+        miniTime.shadowOffset = CGSize(width: 0, height: 1)
+        miniTrack.backgroundColor = UIColor(white: 1, alpha: 0.25)
+        miniTrack.isUserInteractionEnabled = false
+        miniProgress.backgroundColor = Theme.accent
+        miniProgress.isUserInteractionEnabled = false
+        [miniScrim, miniExpand, miniClose, miniPlay, miniNext, miniTime].forEach { miniControls.addSubview($0) }
+        [miniControls, miniTrack, miniProgress].forEach { miniVideoCover.addSubview($0) }
+        let miniCoverTap = UITapGestureRecognizer(target: self, action: #selector(miniVideoTap))
+        miniCoverTap.delegate = self
+        miniVideoCover.addGestureRecognizer(miniCoverTap)
+        view.addSubview(miniVideoCover)
         stack.axis = .vertical
         stack.spacing = 10
         stack.isLayoutMarginsRelativeArrangement = true
@@ -505,6 +548,13 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
                 // AVPlayerViewController đặt lại 1x khi bấm phát: giữ tốc độ đã chọn
                 if p.rate > 0 && abs(p.rate - self.speed) > 0.01 { p.rate = self.speed }
                 self.updateMiniBar()
+                if self.isMinimized {
+                    if p.rate == 0 {
+                        self.showMiniControls(autoHide: false)
+                    } else if self.miniControlsShown {
+                        self.showMiniControls(autoHide: true)
+                    }
+                }
                 self.updateNowPlaying(force: true)
             }
         }
@@ -538,23 +588,31 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
             chapterLine.isHidden = true
             overlay.isHidden = true
             skipButton.isHidden = true
-            miniBar.isHidden = false
-            let vw: CGFloat = 114
-            host.frame = CGRect(x: 0, y: 0, width: vw, height: b.height)
+            let infoH = RootController.miniInfoHeight
+            let videoH = max(0, b.height - infoH)
+            host.frame = CGRect(x: 0, y: 0, width: b.width, height: videoH)
             layoutPlayer(host.bounds)
             playerView.layer.cornerRadius = 0
-            miniBar.frame = CGRect(x: vw, y: 0, width: max(0, b.width - vw), height: b.height)
-            let mw = miniBar.bounds.width, mh = miniBar.bounds.height
-            miniClose.frame = CGRect(x: mw - 42, y: (mh - 40) / 2, width: 38, height: 40)
-            miniPlay.frame = CGRect(x: miniClose.frame.minX - 42, y: (mh - 40) / 2, width: 40, height: 40)
-            let tw = max(0, miniPlay.frame.minX - 16)
-            miniTitle.frame = CGRect(x: 10, y: 12, width: tw, height: 20)
-            miniChannel.frame = CGRect(x: 10, y: 34, width: tw, height: 16)
+            miniVideoCover.isHidden = false
+            miniVideoCover.frame = host.frame
+            miniControls.frame = miniVideoCover.bounds
+            miniScrim.frame = miniControls.bounds
+            miniExpand.frame = CGRect(x: 4, y: 4, width: 36, height: 36)
+            miniClose.frame = CGRect(x: b.width - 40, y: 4, width: 36, height: 36)
+            miniPlay.frame = CGRect(x: (b.width - 48) / 2, y: (videoH - 48) / 2, width: 48, height: 48)
+            miniNext.frame = CGRect(x: miniPlay.frame.maxX + 12, y: (videoH - 36) / 2, width: 36, height: 36)
+            miniTime.frame = CGRect(x: 8, y: max(0, videoH - 22), width: max(0, b.width - 16), height: 16)
+            let pH: CGFloat = 2.5
+            miniTrack.frame = CGRect(x: 0, y: max(0, videoH - pH), width: b.width, height: pH)
             let frac = segBar.duration > 0 ? CGFloat(max(0, min(1, segBar.position / segBar.duration))) : 0
-            miniProgress.frame = CGRect(x: 0, y: mh - 2, width: mw * frac, height: 2)
-            miniLine.frame = CGRect(x: 0, y: 0, width: mw, height: 1 / UIScreen.main.scale)
+            miniProgress.frame = CGRect(x: 0, y: miniTrack.frame.minY, width: b.width * frac, height: pH)
+            miniBar.isHidden = false
+            miniBar.frame = CGRect(x: 0, y: videoH, width: b.width, height: infoH)
+            miniTitle.frame = CGRect(x: 12, y: 9, width: max(0, b.width - 24), height: 18)
+            miniChannel.frame = CGRect(x: 12, y: 29, width: max(0, b.width - 24), height: 16)
             return
         }
+        miniVideoCover.isHidden = true
         miniBar.isHidden = true
         let top = view.safeAreaInsets.top
         let bottom = view.safeAreaInsets.bottom
@@ -1217,8 +1275,47 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     @objc private func minimizeTap() { RootController.shared?.minimize() }
     @objc private func expandTap() { RootController.shared?.expand() }
-    @objc private func miniPlayTap() { togglePlay() }
+    @objc private func miniPlayTap() {
+        togglePlay()
+        if isMinimized { showMiniControls(autoHide: player.rate > 0) }
+    }
+    @objc private func miniNextTap() {
+        playNext()
+        if isMinimized { showMiniControls(autoHide: true) }
+    }
     @objc private func miniCloseTap() { RootController.shared?.closeWatch() }
+    @objc private func miniVideoTap() {
+        if miniControlsShown {
+            hideMiniControls()
+        } else {
+            showMiniControls(autoHide: player.rate > 0)
+        }
+    }
+
+    private func showMiniControls(autoHide: Bool) {
+        miniHideTimer?.invalidate()
+        miniHideTimer = nil
+        if !miniControlsShown {
+            miniControlsShown = true
+            UIView.animate(withDuration: 0.2) { self.miniControls.alpha = 1 }
+        } else {
+            miniControls.alpha = 1
+        }
+        if autoHide && player.rate > 0 {
+            miniHideTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+                guard let self = self, self.isMinimized, self.player.rate > 0 else { return }
+                self.hideMiniControls()
+            }
+        }
+    }
+
+    private func hideMiniControls() {
+        miniHideTimer?.invalidate()
+        miniHideTimer = nil
+        guard miniControlsShown else { return }
+        miniControlsShown = false
+        UIView.animate(withDuration: 0.25) { self.miniControls.alpha = 0 }
+    }
 
     private func togglePiP() {
         guard let pip = pip else { return }
@@ -1250,11 +1347,21 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
 
     private func updateMiniBar() {
         miniTitle.text = video.title.isEmpty ? "Đang tải…" : video.title
-        miniChannel.text = video.channel ?? ""
+        let ch = video.channel ?? ""
+        if queue.count > 1 {
+            miniChannel.text = ch.isEmpty ? "Hàng chờ \(queueIndex + 1)/\(queue.count)" : "\(ch) · \(queueIndex + 1)/\(queue.count)"
+        } else {
+            miniChannel.text = ch
+        }
         let playing = player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         miniPlay.setImage(playing ? Icons.pause() : Icons.play(), for: .normal)
+        miniNext.isHidden = !(queueIndex + 1 < queue.count || !related.isEmpty)
+        miniTime.text = video.live
+            ? "TRỰC TIẾP"
+            : (segBar.duration > 0 ? "\(Fmt.duration(segBar.position)) / \(Fmt.duration(segBar.duration))" : Fmt.duration(segBar.position))
         let frac = segBar.duration > 0 ? CGFloat(max(0, min(1, segBar.position / segBar.duration))) : 0
-        miniProgress.frame = CGRect(x: 0, y: miniBar.bounds.height - 2, width: miniBar.bounds.width * frac, height: 2)
+        let w = miniVideoCover.bounds.width
+        miniProgress.frame = CGRect(x: 0, y: max(0, miniVideoCover.bounds.height - 2.5), width: w * frac, height: 2.5)
     }
 
     private func setupNowPlaying() {
@@ -1376,7 +1483,12 @@ final class WatchController: UIViewController, UITextViewDelegate, UIScrollViewD
     // MARK: Phát
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        return !(touch.view is UIControl)
+        var v = touch.view
+        while let cur = v, cur !== view {
+            if cur is UIControl { return false }
+            v = cur.superview
+        }
+        return true
     }
 
     private func setOverlay(_ text: String?, busy: Bool = true, retry: Bool = false) {
